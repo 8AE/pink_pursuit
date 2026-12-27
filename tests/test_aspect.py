@@ -115,7 +115,7 @@ class AspectTests(unittest.TestCase):
         self.assertTrue(wide["gte_game_mode"])
         self.assertTrue(wide["native_wide"])
         self.assertTrue(wide["auto_ui_squash"])
-        self.assertTrue(wide["nw_hud_corners"])
+        self.assertFalse(wide["nw_hud_corners"])
         self.assertTrue(game["widescreen"]["cull"]["auto_screen_x"])
 
     def test_pursuit_aspect_resolution(self):
