@@ -1,6 +1,9 @@
 /* Private to the present thread's GL context. It owns the retained color
  * image, never guest memory or a slot after the engine releases it. */
 static void gl_window_swap(void);
+#ifdef PINK_HAS_METAL
+#include "pink_metal.h"
+#endif
 static struct {
     int fps, width, height, failed, stats;
     uint64_t frequency, started, last, next, native, extra, skipped;
@@ -113,10 +116,16 @@ static void pink_stats(void) {
         if (out) {
             fprintf(out, "{\"target\":%d,\"source\":%llu,\"intermediate\":%llu,"
                     "\"skipped\":%llu,\"seconds\":%.5f,\"failed\":%d,"
-                    "\"width\":%d,\"height\":%d,\"interval\":%d}\n", pink.fps,
+                    "\"width\":%d,\"height\":%d,\"interval\":%d,\"backend\":\"%s\"}\n", pink.fps,
                     (unsigned long long)pink.native, (unsigned long long)pink.extra,
                     (unsigned long long)pink.skipped, elapsed, pink.failed,
-                    pink.width, pink.height, s_swap_interval);
+                    pink.width, pink.height, s_swap_interval,
+#ifdef PINK_HAS_METAL
+                    pink_metal_ready() ? "metal" : "opengl"
+#else
+                    "opengl"
+#endif
+                    );
             fclose(out);
         }
     }
@@ -124,6 +133,9 @@ static void pink_stats(void) {
 
 static void pink_shutdown(void) {
     pink_stats();
+#ifdef PINK_HAS_METAL
+    pink_metal_shutdown();
+#endif
     pink_release_images();
     if (pink.vao) p_glDeleteVertexArrays(1, &pink.vao);
     if (p_glDeleteProgram && pink.estimate) p_glDeleteProgram(pink.estimate);
@@ -131,6 +143,15 @@ static void pink_shutdown(void) {
 }
 
 static int pink_init(int w, int h) {
+#ifdef PINK_HAS_METAL
+    if (pink_metal_ready() || pink_metal_init(s_win)) {
+        if (!pink_metal_prepare(w, h)) return 0;
+        pink.width = w;
+        pink.height = h;
+        pink.last = 0;
+        return 1;
+    }
+#endif
     if (!pink.vao) {
         pink.estimate = build_program(pink_vertex, pink_motion);
         pink.sample = build_program(pink_vertex, pink_sample);
@@ -166,6 +187,10 @@ static int pink_init(int w, int h) {
 }
 
 static void pink_estimate(GLuint current) {
+#ifdef PINK_HAS_METAL
+    (void)current;
+    if (pink_metal_ready()) { pink_metal_estimate(); return; }
+#endif
     p_glBindVertexArray(pink.vao);
     p_glActiveTexture(PSXGL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, pink.previous);
@@ -189,6 +214,15 @@ static void pink_present(int slot, int w, int h) {
     if (!pink.started) pink.started = now;
     pink.native++;
     if (pink.stats && (pink.native == 2 || pink.native % 60 == 0)) pink_stats();
+#ifdef PINK_HAS_METAL
+    if (!pink_metal_ready()) pink_metal_init(s_win);
+    if (pink_metal_ready()) {
+        p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, 0);
+        pink_metal_capture(w, h);
+        if (s_ptp_fbo[slot])
+            p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, s_ptp_fbo[slot]);
+    }
+#endif
     if (!pink.fps || pink.failed || w != s_pts_w[slot] || h != s_pts_h[slot] ||
         w < 64 || h < 64 || s_swap_interval != 0) {
         pink.last = 0;
@@ -215,8 +249,14 @@ static void pink_present(int slot, int w, int h) {
             if (!drew) pink_estimate(s_pts_tex[slot]);
             const uint64_t target = step ? pink.next : tick;
             float alpha = 1.f - (float)(end - target) / (float)period;
+#ifdef PINK_HAS_METAL
+            if (pink_metal_ready()) pink_metal_draw_phase(alpha);
+            else
+#endif
+            {
             p_glUniform1f(pink.phase, alpha);
             glDrawArrays(GL_TRIANGLES, 0, 3);
+            }
             if (step) psx_host_wait_until(target, pink.frequency, period);
             gl_window_swap();
             if (!step) glFinish();  /* bound the GPU queue in unlocked mode */
@@ -231,12 +271,17 @@ static void pink_present(int slot, int w, int h) {
             }
         }
         if (drew) {
+#ifdef PINK_HAS_METAL
+            if (!pink_metal_ready())
+#endif
+            {
             p_glUseProgram(0);
             p_glBindVertexArray(0);
             glBindTexture(GL_TEXTURE_2D, 0);
             p_glActiveTexture(PSXGL_TEXTURE0 + 1);
             glBindTexture(GL_TEXTURE_2D, 0);
             p_glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            }
         }
         if (step) {
             psx_host_wait_until(pink.next, pink.frequency, period);
@@ -244,6 +289,13 @@ static void pink_present(int slot, int w, int h) {
         }
     }
     /* The read framebuffer still holds the unmodified PSXRecomp slot. */
+#ifdef PINK_HAS_METAL
+    if (pink_metal_ready()) {
+        pink_metal_store_previous();
+        pink.last = now;
+        return;
+    }
+#endif
     p_glActiveTexture(PSXGL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, pink.previous);
     glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);

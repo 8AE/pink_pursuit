@@ -9,7 +9,8 @@ on:
       - 'title.toml'
       - 'psxrecomp'
       - 'recomp-ui'
-      - 'tests/fixture.py'
+      - 'tests/**'
+      - 'pursuit.py'
       - '.github/workflows/platforms.yml'
 permissions:
   contents: read
@@ -33,16 +34,29 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Test disc and overlay checks
-        run: python -m unittest discover -s tests -v
       - name: Linux prerequisites
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build clang libgl-dev libasound2-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libegl-dev libdrm-dev libgbm-dev
-      - name: macOS prerequisites
+      - name: macOS build tools
         if: runner.os == 'macOS'
-        run: brew install ninja sdl3
+        run: |
+          python3 - <<'PY'
+          import os
+          import pursuit
+          env = os.environ.copy()
+          pursuit.ensure_host_tools(env)
+          path_file = os.environ.get("GITHUB_PATH")
+          if path_file:
+              with open(path_file, "a", encoding="utf-8") as handle:
+                  for entry in pursuit.toolchain_path_entries():
+                      handle.write(f"{entry}\n")
+          PY
+          cmake --version
+          ninja --version
+      - name: Test disc and overlay checks
+        run: python -m unittest discover -s tests -v
       - name: Windows LLVM-MinGW, CMake, Ninja and SDL3
         if: runner.os == 'Windows'
         shell: pwsh
@@ -70,3 +84,13 @@ jobs:
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DPSX_ENABLE_VULKAN=OFF \
             -DPSX_BUILD_MODE=release -DCMAKE_BUILD_TYPE=Release
           cmake --build build/fixture/runtime --target psx-runtime --parallel 3
+      - name: Metal orientation against fetched SDL3
+        if: runner.os == 'macOS'
+        run: |
+          python3 - <<'PY'
+          import unittest
+          suite = unittest.defaultTestLoader.discover("tests", pattern="test_metal_orient.py")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if result.skipped or result.testsRun == 0 or not result.wasSuccessful():
+              raise SystemExit("Metal orientation test did not run against the fetched SDL3 build")
+          PY

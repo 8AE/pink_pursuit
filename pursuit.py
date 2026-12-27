@@ -1,12 +1,19 @@
 """Build and play Pinkadelic Pursuit from the North American PlayStation disc."""
 
 import argparse
+import hashlib
 import json
 import os
+import platform
+import shutil
+import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tomllib
+import urllib.request
+import zipfile
 from pathlib import Path
 
 from tools import disc, rea
@@ -18,6 +25,77 @@ BUILD = ROOT / "build"
 GAME = BUILD / "release" / ("PinkPursuit.exe" if os.name == "nt" else "PinkPursuit")
 CUE_FILE = BUILD / "disc" / "source.txt"
 CONFIG = tomllib.loads((ROOT / "game.toml").read_text(encoding="utf-8"))
+TOOLCHAIN = ROOT / ".work" / "toolchain"
+TOOLCHAIN_BIN = TOOLCHAIN / "bin"
+CMAKE_VERSION = "4.5.2"
+NINJA_VERSION = "1.13.2"
+NODE_VERSION = "22.24.0"
+CMAKE_ARCHIVES = {
+    ("darwin", "arm64"): (
+        f"cmake-{CMAKE_VERSION}-macos-universal.tar.gz",
+        "55d0cc30ab949dfa074a84cce5b90b45554ed035e032cd6470bc8dae09e86778",
+    ),
+    ("darwin", "x86_64"): (
+        f"cmake-{CMAKE_VERSION}-macos-universal.tar.gz",
+        "55d0cc30ab949dfa074a84cce5b90b45554ed035e032cd6470bc8dae09e86778",
+    ),
+    ("linux", "x86_64"): (
+        f"cmake-{CMAKE_VERSION}-linux-x86_64.tar.gz",
+        "0a00a79ae6bf9f829d9b88a9b1a770db7a5d6fc188cc18cdec698916ec9c257a",
+    ),
+    ("linux", "aarch64"): (
+        f"cmake-{CMAKE_VERSION}-linux-aarch64.tar.gz",
+        "293b43e1be5c99147cdbe5eac3b217991df9da70657f45f04bf017d809faf553",
+    ),
+    ("linux", "arm64"): (
+        f"cmake-{CMAKE_VERSION}-linux-aarch64.tar.gz",
+        "293b43e1be5c99147cdbe5eac3b217991df9da70657f45f04bf017d809faf553",
+    ),
+}
+NINJA_ARCHIVES = {
+    ("darwin", "arm64"): (
+        "ninja-mac.zip",
+        "c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b",
+    ),
+    ("darwin", "x86_64"): (
+        "ninja-mac.zip",
+        "c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b",
+    ),
+    ("linux", "x86_64"): (
+        "ninja-linux.zip",
+        "5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6",
+    ),
+    ("linux", "aarch64"): (
+        "ninja-linux-aarch64.zip",
+        "fd2cacc8050a7f12a16a2e48f9e06fca5c14fc4c2bee2babb67b58be17a607fc",
+    ),
+    ("linux", "arm64"): (
+        "ninja-linux-aarch64.zip",
+        "fd2cacc8050a7f12a16a2e48f9e06fca5c14fc4c2bee2babb67b58be17a607fc",
+    ),
+}
+NODE_ARCHIVES = {
+    ("darwin", "arm64"): (
+        f"node-v{NODE_VERSION}-darwin-arm64.tar.gz",
+        "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b",
+    ),
+    ("darwin", "x86_64"): (
+        f"node-v{NODE_VERSION}-darwin-x64.tar.gz",
+        "c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741",
+    ),
+    ("linux", "x86_64"): (
+        f"node-v{NODE_VERSION}-linux-x64.tar.gz",
+        "041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463",
+    ),
+    ("linux", "aarch64"): (
+        f"node-v{NODE_VERSION}-linux-arm64.tar.gz",
+        "c43161714546e5d65752727747aa2cec49248b03429bc26d406a8c1b097cee85",
+    ),
+    ("linux", "arm64"): (
+        f"node-v{NODE_VERSION}-linux-arm64.tar.gz",
+        "c43161714546e5d65752727747aa2cec49248b03429bc26d406a8c1b097cee85",
+    ),
+}
 
 
 def resolve_cue(source: str | None) -> Path:
@@ -58,6 +136,7 @@ def prepare(cue: Path) -> None:
     from psxrecomp.tools.new_project_layout import probe_disc
 
     image = disc.inspect_disc(cue)
+    disc.inspect_tracks(cue)
     tracks, files = probe_disc.parse_cue(cue)
     identity = CONFIG["netplay"]
     if (len(tracks) != identity["required_tracks"]
@@ -87,11 +166,164 @@ def audit() -> None:
     print(f"Verified {required} required entry points across {report['recipe_count']} overlays.", flush=True)
 
 
+def host_key() -> tuple[str, str]:
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    if machine == "amd64":
+        machine = "x86_64"
+    return system, machine
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def download_verified(url: str, dest: Path, expected: str) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    request = urllib.request.Request(url, headers={"User-Agent": "PinkPursuit-build"})
+    with urllib.request.urlopen(request) as response, tmp.open("wb") as output:
+        shutil.copyfileobj(response, output)
+    actual = sha256_file(tmp)
+    if actual != expected:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"Checksum mismatch for {dest.name}: {actual}")
+    tmp.replace(dest)
+
+
+def extract_archive(archive: Path, dest: Path) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as zipped:
+            zipped.extractall(dest)
+        return
+    with tarfile.open(archive, "r:gz") as tar:
+        try:
+            tar.extractall(dest, filter="data")
+        except TypeError:
+            tar.extractall(dest)
+
+
+def install_tool(source: Path, name: str) -> None:
+    TOOLCHAIN_BIN.mkdir(parents=True, exist_ok=True)
+    target = TOOLCHAIN_BIN / name
+    if target.exists() or target.is_symlink():
+        target.unlink()
+    resolved = source.resolve()
+    target.symlink_to(resolved)
+    resolved.chmod(resolved.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def find_cmake_binary(root: Path) -> Path | None:
+    matches = [
+        *root.glob("cmake-*/CMake.app/Contents/bin/cmake"),
+        *root.glob("cmake-*/bin/cmake"),
+        *root.glob("CMake.app/Contents/bin/cmake"),
+        *root.glob("**/CMake.app/Contents/bin/cmake"),
+        *root.glob("**/bin/cmake"),
+    ]
+    return next((path for path in matches if path.is_file()), None)
+
+
+def toolchain_path_entries() -> list[str]:
+    entries = []
+    cmake = find_cmake_binary(TOOLCHAIN / "cmake")
+    if cmake is not None:
+        entries.append(str(cmake.parent))
+    node = next((TOOLCHAIN / "node").rglob("bin/node"), None)
+    if node is not None:
+        entries.append(str(node.parent))
+    if TOOLCHAIN_BIN.is_dir():
+        entries.append(str(TOOLCHAIN_BIN))
+    return entries
+
+
+def ensure_archive_tool(kind: str) -> None:
+    key = host_key()
+    tables = {"cmake": CMAKE_ARCHIVES, "ninja": NINJA_ARCHIVES, "node": NODE_ARCHIVES}
+    table = tables[kind]
+    if key not in table:
+        raise RuntimeError(f"No portable {kind} archive is pinned for {key[0]} {key[1]}.")
+    filename, expected = table[key]
+    archive = TOOLCHAIN / filename
+    if not archive.is_file() or sha256_file(archive) != expected:
+        if kind == "cmake":
+            url = f"https://github.com/Kitware/CMake/releases/download/v{CMAKE_VERSION}/{filename}"
+        elif kind == "ninja":
+            url = f"https://github.com/ninja-build/ninja/releases/download/v{NINJA_VERSION}/{filename}"
+        else:
+            url = f"https://nodejs.org/dist/v{NODE_VERSION}/{filename}"
+        print(f"Downloading {filename}", flush=True)
+        download_verified(url, archive, expected)
+    extract_root = TOOLCHAIN / kind
+    if extract_root.exists():
+        shutil.rmtree(extract_root)
+    extract_archive(archive, extract_root)
+    if kind == "cmake":
+        binary = find_cmake_binary(extract_root)
+        if binary is None:
+            raise RuntimeError(f"CMake archive {filename} did not contain a cmake binary.")
+        install_tool(binary, "cmake")
+        return
+    if kind == "node":
+        node = next(extract_root.rglob("bin/node"), None)
+        npm = next(extract_root.rglob("bin/npm"), None)
+        if node is None or npm is None:
+            raise RuntimeError(f"Node archive {filename} did not contain node and npm.")
+        install_tool(node, "node")
+        install_tool(npm, "npm")
+        return
+    binary = next(extract_root.rglob("ninja"), None)
+    if binary is None or not binary.is_file():
+        raise RuntimeError(f"Ninja archive {filename} did not contain a ninja binary.")
+    install_tool(binary, "ninja")
+
+
+def usable_tool(path: Path) -> bool:
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError:
+        return False
+    return resolved.is_file() and os.access(resolved, os.X_OK)
+
+
+def tool_available(name: str, path: str) -> bool:
+    if usable_tool(TOOLCHAIN_BIN / name):
+        return True
+    found = shutil.which(name, path=path)
+    return bool(found) and usable_tool(Path(found))
+
+
+def ensure_host_tools(env: dict[str, str], need_build: bool = True) -> None:
+    """Use cmake/ninja/node from PATH, or fetch the pinned portable releases."""
+    if os.name == "nt":
+        return
+    TOOLCHAIN_BIN.mkdir(parents=True, exist_ok=True)
+    path = env.get("PATH", "")
+    if need_build and not tool_available("cmake", path):
+        ensure_archive_tool("cmake")
+    if need_build and not tool_available("ninja", path):
+        ensure_archive_tool("ninja")
+    if not tool_available("node", path) or not tool_available("npm", path):
+        ensure_archive_tool("node")
+    prefix = os.pathsep.join(toolchain_path_entries())
+    env["PATH"] = (prefix + os.pathsep + path) if prefix else path
+    os.environ["PATH"] = env["PATH"]
+
+
 def build(cue: Path, jobs: int) -> None:
     if not (ROOT / "recomp-ui/CMakeLists.txt").is_file():
         raise RuntimeError("Initialize the launcher with git submodule update --init --recursive")
     env = os.environ.copy()
     env.update(CMAKE_BUILD_PARALLEL_LEVEL=str(jobs), PSXRECOMP_AOT_WORKERS=str(jobs), PYTHONUTF8="1")
+    ensure_host_tools(env)
+    if sys.platform == "darwin":
+        env["PKG_CONFIG_PATH"] = ""
+        env["PKG_CONFIG_LIBDIR"] = "/usr/lib/pkgconfig:/usr/share/pkgconfig"
     local_pack = ROOT / ".work" / "toolchain"
     if os.name == "nt" and (local_pack / "bin/cmake.exe").is_file():
         env.setdefault("PSXRECOMP_TOOLCHAIN_DIR", str(local_pack))
@@ -105,6 +337,9 @@ def build(cue: Path, jobs: int) -> None:
                     "--no-pgo", "--exe-basename", GAME.stem,
                     "--cmake-extra=-DPSX_BUILD_MODE=release", "--cmake-extra=-DPSX_ENABLE_VULKAN=OFF"],
                    cwd=ROOT, env=env, check=True)
+    leftover = GAME.parent / "libSDL3.0.dylib"
+    if leftover.exists():
+        leftover.unlink()
     print(f"Built {GAME.resolve(strict=True)}")
 
 
@@ -119,6 +354,8 @@ def main() -> None:
         if args.command in ("check", "build"):
             if args.jobs < 1:
                 parser.error("--jobs must be positive")
+            env = os.environ.copy()
+            ensure_host_tools(env, need_build=args.command == "build")
             prepare(cue)
             if args.command == "build":
                 build(cue, args.jobs)

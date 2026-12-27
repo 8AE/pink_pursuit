@@ -24,7 +24,12 @@ TEXT_SHA256 = "f8f1596273febcb292241a9c789d0cde57741610d20224efc2d71e8155d7f86e"
 
 def _cli() -> tuple[Path, Path]:
     """Use a project-local Node runtime so the global Node version can differ."""
-    node = shutil.which("node")
+    local_nodes = [
+        ROOT / ".work" / "toolchain" / "bin" / "node",
+        *sorted((ROOT / ".work" / "toolchain" / "node").glob("*/bin/node")),
+    ]
+    local_node = next((path for path in local_nodes if path.is_file() or path.is_symlink()), None)
+    node = str(local_node) if local_node else shutil.which("node")
     if not node:
         raise RuntimeError("Install Node.js with npm to run REA")
     target = subprocess.check_output(
@@ -50,7 +55,14 @@ def _cli() -> tuple[Path, Path]:
         return metadata.is_file() and json.loads(metadata.read_bytes())["version"] == version
 
     if not (runtime.is_file() and script.is_file() and all(installed(*p) for p in packages.items())):
-        npm = shutil.which("npm.cmd" if target.startswith("win32-") else "npm")
+        local_npms = [
+            ROOT / ".work" / "toolchain" / "bin" / "npm",
+            *sorted((ROOT / ".work" / "toolchain" / "node").glob("*/bin/npm")),
+        ]
+        local_npm = next((path for path in local_npms if path.is_file() or path.is_symlink()), None)
+        npm = str(local_npm) if local_npm else shutil.which(
+            "npm.cmd" if target.startswith("win32-") else "npm"
+        )
         if not npm:
             raise RuntimeError("npm is required to install REA")
         CACHE.mkdir(parents=True, exist_ok=True)

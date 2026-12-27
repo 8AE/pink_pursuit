@@ -43,6 +43,123 @@ class Disc:
     overlays: dict[str, bytes]
 
 
+@dataclass(frozen=True)
+class CueTrack:
+    number: int
+    kind: str
+    path: Path
+    index00: int | None
+    index01: int
+    size: int
+
+    @property
+    def audio(self) -> bool:
+        return self.kind == "AUDIO"
+
+    @property
+    def pregap_frames(self) -> int:
+        if self.index00 is None:
+            return 0
+        return self.index01 - self.index00
+
+
+def _msf_frames(stamp: str) -> int:
+    minutes, seconds, frames = (int(part) for part in stamp.split(":"))
+    if seconds >= 60 or frames >= 75:
+        raise ValueError(f"Invalid INDEX time {stamp}")
+    return (minutes * 60 + seconds) * 75 + frames
+
+
+def _cue_file_name(line: str) -> str | None:
+    match = re.fullmatch(r'FILE\s+(?:"([^"]+)"|(\S+))\s+BINARY', line.strip(), re.I)
+    return (match[1] or match[2]) if match else None
+
+
+def _resolve_cue_file(cue: Path, name: str) -> Path:
+    candidate = (cue.parent / name.replace("\\", "/"))
+    if candidate.is_file():
+        return candidate.resolve()
+    want = Path(name.replace("\\", "/")).name.lower()
+    for child in cue.parent.iterdir():
+        if child.is_file() and child.name.lower() == want:
+            return child.resolve()
+    raise ValueError(f"CUE references missing file {name} next to {cue}")
+
+
+def cue_tracks(source: Path | str) -> list[CueTrack]:
+    """Parse a split-track CUE, including CRLF sheets and CD audio pregaps."""
+    path = Path(source).expanduser().resolve(strict=True)
+    if path.is_dir():
+        cues = [p for p in path.iterdir() if p.suffix.lower() == ".cue" and p.is_file()]
+        if len(cues) != 1:
+            raise ValueError(f"Expected one CUE in {path}")
+        path = cues[0]
+    if path.suffix.lower() != ".cue":
+        raise ValueError("Expected a CUE or its directory")
+
+    tracks: list[CueTrack] = []
+    filename = None
+    number = None
+    kind = None
+    index00 = None
+    for raw in path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        fields = line.upper().split()
+        if fields[:1] == ["FILE"]:
+            filename = _cue_file_name(line)
+            if not filename:
+                raise ValueError(f"Unsupported FILE line in {path}: {line}")
+            continue
+        if fields[:1] == ["TRACK"]:
+            if len(fields) != 3 or not filename:
+                raise ValueError(f"TRACK without a BINARY FILE in {path}")
+            number = int(fields[1])
+            kind = fields[2]
+            index00 = None
+            continue
+        if fields[:1] == ["INDEX"] and number is not None and kind and filename:
+            stamp = fields[2] if len(fields) == 3 else ""
+            frames = _msf_frames(stamp)
+            if fields[1] == "00":
+                index00 = frames
+                continue
+            if fields[1] != "01":
+                continue
+            track_path = _resolve_cue_file(path, filename)
+            size = track_path.stat().st_size
+            if size <= 0 or size % 2352:
+                raise ValueError(f"Track {number:02d} is not a whole number of 2352-byte sectors: {track_path}")
+            tracks.append(CueTrack(number, kind, track_path, index00, frames, size))
+            number = None
+            kind = None
+            index00 = None
+    if [track.number for track in tracks] != list(range(1, len(tracks) + 1)):
+        raise ValueError(f"Expected consecutive tracks starting at 01 in {path}")
+    return tracks
+
+
+def inspect_tracks(source: Path | str, expected: int = 23) -> list[CueTrack]:
+    """Resolve every CUE track and confirm the data + CD audio layout."""
+    tracks = cue_tracks(source)
+    if len(tracks) != expected:
+        raise ValueError(f"Expected {expected} tracks, found {len(tracks)}")
+    if tracks[0].kind != "MODE2/2352" or tracks[0].index01 != 0:
+        raise ValueError("TRACK 01 must be MODE2/2352 at INDEX 01 00:00:00")
+    for track in tracks[1:]:
+        if not track.audio:
+            raise ValueError(f"TRACK {track.number:02d} must be AUDIO")
+        if track.index00 != 0 or track.index01 != 150:
+            raise ValueError(
+                f"TRACK {track.number:02d} must keep the 2-second INDEX 00/01 pregap"
+            )
+        with track.path.open("rb") as stream:
+            if len(stream.read(2352)) != 2352:
+                raise ValueError(f"Could not read TRACK {track.number:02d} audio data")
+    return tracks
+
+
 def data_track(source: Path | str) -> Path:
     """Resolve a split-track CUE, its directory, or the data BIN itself."""
     path = Path(source).expanduser().resolve(strict=True)
