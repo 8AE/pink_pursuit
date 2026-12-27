@@ -2,7 +2,7 @@
 
 A native recompilation of **Pink Panther: Pinkadelic Pursuit** for Windows, Linux and macOS. Build it locally from your PlayStation disc, then play with higher internal resolution, optional high-refresh presentation and the original CD audio.
 
-**Status** · The Windows build has reached the opening snowy area with movement, jumping and dialogue working. Linux and macOS have passed a [synthetic build test](https://github.com/8AE/pink_pursuit/actions/runs/52149170030). Gameplay on those platforms, later levels and the latest presentation changes still need testing.
+**Status** · Windows testing covers movement, jumping and dialogue in the snowy opening area at both 4:3 and 16:9. The [macOS port](https://github.com/8AE/pink_pursuit/pull/1) and [widescreen work](https://github.com/8AE/pink_pursuit/pull/2) include local Mac test results. [CI](https://github.com/8AE/pink_pursuit/actions/workflows/platforms.yml) builds a synthetic program on Windows, Linux and macOS. Full playthroughs, Linux gameplay and the latest Metal changes on real hardware still need testing.
 
 ## What you need
 
@@ -23,14 +23,14 @@ cd pink_pursuit
 
 ### Windows · PowerShell
 
-The tested Windows x64 setup uses the [RetroPorting LLVM-MinGW pack v1.0.14](https://github.com/RetroPortingToolKit/RetroPorting-Toolchains/releases/tag/v1.0.14). Extract `cmake-clang-v1-windows-x64.zip` so that `.work\toolchain\bin\cmake.exe` exists, or set `PSXRECOMP_TOOLCHAIN_DIR` to the extracted folder that contains `bin`.
+Install Node.js with npm for REA. The tested Windows x64 setup uses the [RetroPorting LLVM-MinGW pack v1.0.14](https://github.com/RetroPortingToolKit/RetroPorting-Toolchains/releases/tag/v1.0.14). Extract `cmake-clang-v1-windows-x64.zip` so that `.work\toolchain\bin\cmake.exe` exists, or set `PSXRECOMP_TOOLCHAIN_DIR` to the extracted folder that contains `bin`.
 
 ```powershell
 python pursuit.py build --disc "$HOME\Documents\PS1\Pink Panther"
 python pursuit.py play
 ```
 
-If you use a project virtual environment, substitute `.\.venv\Scripts\python.exe` for `python`.
+If you use a project virtual environment, substitute `.\.venv\Scripts\python.exe` for `python`. After building, double-click [Play.cmd](Play.cmd) to play. It prefers the project virtual environment and accepts the same options as `pursuit.py play`.
 
 ### Linux and macOS
 
@@ -65,13 +65,13 @@ The executable is in `build/release/` and memory cards are in `saves/`. Use `pur
 | L1 / R1 | Q / W | Left / Right bumper |
 | L2 / R2 | E / R | Left / Right trigger |
 
-## Resolution and frame rate
+## Internal resolution
 
-The default **6× internal resolution** targets 1440 lines for 240-line content. The initial window is 1280 × 960 and preserves the original 4:3 framing. Change internal resolution in the launcher's Display settings or use `PSX_INTERNAL_RESOLUTION` for one session. Higher resolutions sharpen polygon edges while retaining the original sprite and texture detail.
+The default **6× internal resolution** targets 1440 lines for 240-line content. Higher resolutions sharpen polygon edges while retaining the original sprite and texture detail. Change the launcher's Display settings, or pass `--resolution` for a single run. You can choose `native`, `auto`, `display`, a scale from `1x` to `32x`, a line count from 2 to 8640, or a preset such as `1080p`, `1440p` or `4k`. Your GPU may limit the actual scale. The window size is independent of this setting.
 
 ## Aspect ratio
 
-The game starts in the original **4:3** view. **16:9 widescreen** expands the horizontal field of view: the runtime widens the 3D projection and draw bounds, then presents the wider frame without stretching Pink Panther or the HUD. Menus, logos and movies stay 4:3 inside the wide window.
+The game starts in the original **4:3** view. **16:9 widescreen** expands the horizontal field of view by widening the 3D projection and draw bounds. The HUD stays grouped. Dialogue bars extend across the picture while the portrait and text keep their original positions. The wider camera can reveal missing scenery at the edges of some scenes.
 
 | Mode | Window | What you see |
 | --- | --- | --- |
@@ -79,7 +79,7 @@ The game starts in the original **4:3** view. **16:9 widescreen** expands the ho
 | `16:9` | 1280 × 720 | Wider 3D view. |
 | `auto` | follows the window, up to 16:9 | Live resize between 4:3 and 16:9. |
 
-Pick the mode in the launcher's Display settings, pass `--aspect` to `pursuit.py play` or `pursuit.py launcher`, or set `PINK_ASPECT` for one session.
+Direct play remembers an explicit `--aspect` in `build/aspect.txt`. The launcher keeps its own Display choice. An explicit flag overrides `PINK_ASPECT`, which overrides the remembered choice.
 
 **Linux or macOS**
 
@@ -96,9 +96,11 @@ $env:PINK_ASPECT = "16:9"
 python pursuit.py play
 ```
 
-The [experimental presenter](src/pink_present.inc) estimates motion between completed frames and generates intermediate images. Windows and Linux draw those images with OpenGL. macOS uses the [Metal presenter](src/pink_metal.mm) for the same rate modes. The game simulation and audio keep their original timing. This can introduce visual artifacts or input latency. It requires both rendering and presentation threads with VSync off, as configured in [game.toml](game.toml).
+## Frame rate
 
-| `PINK_FPS` | Presentation mode |
+The [experimental presenter](src/pink_present.inc) estimates motion between completed frames and generates intermediate images. Windows and Linux draw those images with OpenGL. macOS uses the [Metal presenter](src/pink_metal.mm) for the same rate modes. The game simulation and audio keep their original timing. Interpolation can introduce visual artifacts or input latency. It requires both rendering and presentation threads with VSync off, as configured in [game.toml](game.toml).
+
+| `--fps` or `PINK_FPS` | Presentation mode |
 | --- | --- |
 | `display` | Default. Follow the monitor's refresh rate above 60 Hz. |
 | `native` | Show only original game frames. Use this if you see ghosting or prefer lower latency. |
@@ -110,18 +112,16 @@ For example, try 4K internal rendering with a 120 Hz target.
 **PowerShell**
 
 ```powershell
-$env:PSX_INTERNAL_RESOLUTION = "4k"
-$env:PINK_FPS = "120"
-python pursuit.py play
+.\Play.cmd --aspect 16:9 --resolution 4k --fps 120
 ```
 
 **Linux or macOS**
 
 ```sh
-PSX_INTERNAL_RESOLUTION=4k PINK_FPS=120 python3 pursuit.py play
+python3 pursuit.py play --aspect 16:9 --resolution 4k --fps 120
 ```
 
-Open a fresh PowerShell session to return to the defaults. On Linux and macOS the example applies to that launch only.
+Both `play` and `launcher` accept `--fps` and `--resolution`. These options override `PINK_FPS` and `PSX_INTERNAL_RESOLUTION` for that run only. Omit the two flags on your next launch to return to your previous settings.
 
 ## Development and testing
 
@@ -129,7 +129,13 @@ Open a fresh PowerShell session to return to the defaults. On Linux and macOS th
 
 ```sh
 python -m unittest discover -s tests -v
-python tests/smoke.py
+python tests/smoke.py --aspect 4:3
+python tests/smoke.py --aspect 16:9
+python tests/presentation.py --aspect 16:9 --resolution 4k --fps native 120 display
 ```
 
-The unit tests can run without a disc. Set `PINK_PURSUIT_DISC` to include the disc-backed overlay check. On macOS they also compile a Metal offscreen blit, check that a GL-order framebuffer stays right-side-up, and confirm the motion pipeline can write its `RGBA16Float` flow field. A macOS build links SDL3 statically, so `PinkPursuit` does not need a separate `libSDL3.0.dylib`. The smoke test requires a completed build and the original disc. It runs a scripted opening sequence with isolated memory cards, then checks the runtime report and captured frames under `build/smoke/`. Capture mode disables threaded interpolation, so test high-refresh presentation separately during normal play.
+The unit tests can run without a disc. Set `PINK_PURSUIT_DISC` to include the disc-backed checks. On macOS they also test Metal image orientation and the motion pipeline. The macOS build links SDL3 statically.
+
+The smoke and presentation tests require a completed build and the original disc. Both use isolated memory cards. The smoke test checks the scripted opening, screenshots and runtime report under `build/smoke/`. The default 16:9 run also checks the dialogue bars. Capture mode disables threaded interpolation.
+
+The presentation test runs the intro in a hidden window with dummy audio. It compares source frames and swap submissions per second after startup. These counts measure work submitted to the graphics driver. Physical refresh and unique animation frames can differ. Logs stay in `build/presentation/`. Add `unlocked` to the list after `--fps` to include the high-load mode.

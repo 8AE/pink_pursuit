@@ -17,7 +17,7 @@ from pursuit import BUILD, GAME, resolve_cue
 FIRST, LAST, STEP = 2400, 4800, 240
 
 
-def frame_signature(path: Path) -> int | None:
+def frame_signature(path: Path, check_dialogue: bool = False) -> int | None:
     # The pinned runtime's png_write_rgb emits one IDAT with unfiltered RGB rows.
     png = path.read_bytes()
     if png[:8] != b"\x89PNG\r\n\x1a\n" or png[24:26] != b"\x08\x02" or png[37:41] != b"IDAT":
@@ -28,6 +28,14 @@ def frame_signature(path: Path) -> int | None:
     stride = 1 + 3 * width
     if len(rows) != stride * height or any(rows[::stride]):
         raise ValueError(f"Unexpected scanlines in {path.name}")
+    if check_dialogue:
+        # On the final scripted frame the dialogue bars reach both edges.
+        # Check the outer margins only, clear of the portrait and prompt.
+        margin = 3 * (width // 12)
+        for y in (0, height // 12, height - height // 16):
+            line = rows[y * stride + 1:(y + 1) * stride]
+            if max(line[:margin] + line[-margin:]) > 8:
+                raise ValueError(f"Scenery showing through a dialogue bar at row {y} in {path.name}")
     # Ignore monochrome fades and near-empty frames when checking for motion.
     return zlib.crc32(rows) if len(set(rows[::97])) >= 16 else None
 
@@ -72,7 +80,9 @@ def main() -> None:
                            timeout=args.timeout, check=True)
         check_report(json.loads((run / "psx_last_run_report.json").read_bytes()))
         frames = range(FIRST, LAST + 1, STEP)
-        unique = {frame_signature(run / f"frame_{frame:06}.png") for frame in frames}
+        unique = {frame_signature(run / f"frame_{frame:06}.png",
+                                  check_dialogue=frame == LAST and args.aspect == "16:9" and not args.capture_size)
+                  for frame in frames}
         unique.discard(None)
         if len(unique) < 3:
             raise ValueError("Expected at least three different nonblank frames")

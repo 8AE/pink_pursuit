@@ -1,6 +1,7 @@
 """Aspect-ratio parsing, window sizing and destination-rect math."""
 
 import os
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -42,6 +43,13 @@ int main(int argc, char **argv) {
         printf("%d %d %d %d\n", x, y, dw, dh);
         return 0;
     }
+    if (!strcmp(argv[1], "dialogue") && argc == 6) {
+        int32_t x[] = {1, 512, 1, 512};
+        int32_t y[] = {atoi(argv[2]), atoi(argv[2]), atoi(argv[3]), atoi(argv[3])};
+        pink_widen_dialogue(x, y, atoi(argv[4]), atoi(argv[5]));
+        printf("%d %d %d %d %d %d %d %d\n", x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3]);
+        return 0;
+    }
     if (!strcmp(argv[1], "margin") && argc == 5) {
         printf("%d\n", pink_aspect_wide_margin(atoi(argv[2]), atoi(argv[3]), atoi(argv[4])));
         return 0;
@@ -58,8 +66,9 @@ int main(int argc, char **argv) {
         encoding="ascii",
     )
     output = directory / "aspect_probe"
+    clang = shutil.which("clang") or pursuit.TOOLCHAIN_BIN / "clang.exe"
     subprocess.run(
-        ["clang", "-std=c11", "-I", str(ROOT / "src"), str(source),
+        [clang, "-std=c11", "-I", str(ROOT / "src"), str(source),
          str(ROOT / "src" / "pink_aspect.c"), "-o", str(output)],
         check=True,
     )
@@ -106,6 +115,19 @@ class AspectTests(unittest.TestCase):
         self.assertEqual(self.probe_out("margin", "320", "4", "3"), "0")
         self.assertEqual(self.probe_out("margin", "320", "16", "9"), "53")
         self.assertEqual(self.probe_out("ratio", "16:9"), "16 9")
+
+    def test_dialogue_bars_extend_through_the_wide_margins(self):
+        for y in (4, 20, 40):
+            self.assertEqual(self.probe_out("dialogue", "1", str(y), "512", "85"),
+                             f"-85 597 -85 597 0 0 {y} {y}")
+        self.assertEqual(self.probe_out("dialogue", "196", "435", "512", "85"),
+                         "-85 597 -85 597 196 196 435 435")
+
+    def test_dialogue_hook_preserves_classic_and_other_panels(self):
+        for y, end, width, margin in ((1, 40, 512, 0), (1, 41, 512, 85),
+                                     (196, 228, 512, 85), (1, 40, 640, 106)):
+            self.assertEqual(self.probe_out("dialogue", *map(str, (y, end, width, margin))),
+                             f"1 512 1 512 {y} {y} {end} {end}")
 
     def test_game_config_defaults_to_classic_with_widescreen_hooks(self):
         game = tomllib.loads((ROOT / "game.toml").read_text(encoding="utf-8"))

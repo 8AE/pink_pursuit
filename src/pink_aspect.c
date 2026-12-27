@@ -2,6 +2,20 @@
 
 #include <string.h>
 
+void pink_widen_dialogue(int32_t x[4], int32_t y[4], int width, int margin) {
+    /* The US version animates two black quads in 512-column coordinates.
+     * The lower one slides up from beyond the visible 228 lines, keeping
+     * its full 239-line height. Leave every other HUD primitive alone. */
+    if (margin <= 0 || width != 512 || x[0] != 1 || x[1] != width ||
+        x[2] != x[0] || x[3] != x[1] || y[0] != y[1] || y[2] != y[3]) return;
+    int top = y[0] == 1 && y[2] >= 4 && y[2] <= 40 && y[2] % 4 == 0;
+    int bottom = y[0] >= 196 && y[0] <= 236 && y[0] % 4 == 0 && y[2] - y[0] == 239;
+    if (!top && !bottom) return;
+    if (top) y[0] = y[1] = 0;
+    x[0] = x[2] = -margin;
+    x[1] = x[3] = width + margin;
+}
+
 int pink_aspect_parse(const char *text, int *mode) {
     if (!text || !mode) return -1;
     if (!strcmp(text, "4:3") || !strcmp(text, "classic") || !strcmp(text, "4/3")) {

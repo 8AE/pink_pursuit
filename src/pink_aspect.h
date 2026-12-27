@@ -4,6 +4,8 @@
 #ifndef PINK_ASPECT_H
 #define PINK_ASPECT_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -31,6 +33,9 @@ void pink_aspect_fit(int src_w, int src_h, int dst_w, int dst_h,
 /* Native-wide 16:9 reveal on a 320-wide PlayStation display: 53 columns per
  * side, 426 total. 4:3 returns a zero margin. */
 int pink_aspect_wide_margin(int display_w, int num, int den);
+
+/* Only called for opaque black GP0 quads in a native-wide view. */
+void pink_widen_dialogue(int32_t x[4], int32_t y[4], int width, int margin);
 
 #ifdef __cplusplus
 }

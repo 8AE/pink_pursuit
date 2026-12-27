@@ -370,6 +370,26 @@ def build(cue: Path, jobs: int) -> None:
     print(f"Built {GAME.resolve(strict=True)}")
 
 
+def parse_fps(value: str) -> str:
+    value = value.lower()
+    if value in ("native", "display", "unlocked"):
+        return value
+    if value.isascii() and value.isdigit() and 61 <= int(value) <= 500:
+        return str(int(value))
+    raise argparse.ArgumentTypeError("use native, display, unlocked or a rate from 61 to 500")
+
+
+def parse_resolution(value: str) -> str:
+    value = value.lower()
+    if value in ("native", "auto", "display", "720p", "1080p", "1440p", "4k", "5k", "8k"):
+        return value
+    if value in {f"{n}x" for n in range(1, 33)}:
+        return value
+    if value.isascii() and value.isdigit() and 2 <= int(value) <= 8640:
+        return str(int(value))
+    raise argparse.ArgumentTypeError("use native, display, auto, 1x–32x, 720p, 1080p, 1440p, 4k, 5k, 8k or 2–8640 lines")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["check", "build", "play", "launcher"])
@@ -377,7 +397,12 @@ def main() -> None:
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8))
     parser.add_argument("--aspect", choices=ASPECT_CHOICES,
                         help="4:3 original, 16:9 widescreen, or auto window aspect")
+    parser.add_argument("--fps", type=parse_fps, help="presentation for this run (native, display, unlocked or 61–500)")
+    parser.add_argument("--resolution", type=parse_resolution,
+                        help="internal resolution for this run, e.g. 6x, 1440p, 4k or display")
     args = parser.parse_args()
+    if args.command in ("check", "build") and (args.fps or args.resolution or args.aspect):
+        parser.error("--fps, --resolution and --aspect apply only to play and launcher")
     try:
         cue = resolve_cue(args.disc)
         if args.command in ("check", "build"):
@@ -397,6 +422,10 @@ def main() -> None:
         env = os.environ.copy()
         if aspect:
             env["PINK_ASPECT"] = aspect
+        if args.fps:
+            env["PINK_FPS"] = args.fps
+        if args.resolution:
+            env["PSX_INTERNAL_RESOLUTION"] = args.resolution
         flag = "--launcher" if args.command == "launcher" else "--no-launcher"
         subprocess.run([GAME, flag, "--disc", cue, "--memcard-dir", ROOT / "saves"],
                        cwd=GAME.parent, env=env, check=True)
