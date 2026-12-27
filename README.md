@@ -1,58 +1,108 @@
 # Pink Pursuit
 
-An experimental native build of **Pink Panther: Pinkadelic Pursuit** for
-Windows, Linux and macOS. It uses [PSXRecomp](https://github.com/RetroPortingToolKit/psxrecomp)
-for translation, [REA](https://github.com/morluto/rea) for boot verification,
-and the bundled OpenBIOS backend.
+A native recompilation of **Pink Panther: Pinkadelic Pursuit** for Windows, Linux and macOS. Build it locally from your PlayStation disc, then play with higher internal resolution, optional high-refresh presentation and the original CD audio.
 
-Use your own US **SLUS-01451** CUE with all 23 BIN files in place. The build
-checks the data track, boot image and track layout. Keep the original disc
-available during play. Extracted files, generated C and local executables stay
-in the ignored build tree.
+**Status** · The Windows build has reached the opening snowy area with movement, jumping and dialogue working. Linux and macOS have passed a [synthetic build test](https://github.com/8AE/pink_pursuit/actions/runs/52149170030). Gameplay on those platforms, later levels and the latest presentation changes still need testing.
 
-## Build and run
+## What you need
 
-Install Git, Python 3.11 or newer, and Node.js with npm. Windows uses the
-PSXRecomp LLVM-MinGW toolchain. On Linux and macOS install Clang, CMake,
-Ninja, pkg-config, zlib and the platform OpenGL development libraries.
-See the [engine build guide](psxrecomp/docs/BUILDING.md) for dependencies.
+- The **US PlayStation release, SLUS-01451**, in split-track format. Keep the CUE and all 23 BIN files together. Track 01 contains the game and tracks 02–23 contain the music. The game reads the disc during play.
+- Git, Python 3.11 or newer, Node.js and npm. The first build needs internet access to fetch tools and dependencies.
+- An OpenGL-capable graphics driver for enhanced rendering. The build uses OpenBIOS, so no retail BIOS dump is needed.
+
+The repository contains the build tools, game configuration and original enhancements. The disc, extracted files, translated game code and built executable stay on your machine.
+
+## Build and play
+
+Clone with all dependencies. If you already have a checkout, run `git submodule update --init --recursive` from its root.
 
 ```sh
 git clone --recurse-submodules https://github.com/8AE/pink_pursuit.git
 cd pink_pursuit
-python pursuit.py build --disc "/path/to/Pink Panther"
-python pursuit.py play
 ```
 
-Use `python3` where needed. The build remembers the CUE locally.
-`python pursuit.py launcher` opens settings. Saves go in `saves/`.
-The arrow keys move, Enter is Start, and X, S, Z, A correspond to
-Cross, Circle, Square and Triangle.
+### Windows · PowerShell
 
-## Display
-
-OpenGL starts at 6× internal resolution, targeting 1440 lines at 4:3.
-Use the launcher’s Display settings or set `PSX_INTERNAL_RESOLUTION=4k`
-for a higher rendering scale. Textures and sprites retain their original detail.
-
-The experimental presenter adds motion-compensated images between game
-frames. It needs the render and present threads with VSync off. Set
-`PINK_FPS` to `display` (default), `native`, a target from 61 to 500,
-or `unlocked`. Unlocked mode can heavily load the GPU. The game clock
-stays at NTSC timing. Interpolation can introduce artifacts and latency.
+The tested Windows x64 setup uses the [RetroPorting LLVM-MinGW pack v1.0.14](https://github.com/RetroPortingToolKit/RetroPorting-Toolchains/releases/tag/v1.0.14). Extract `cmake-clang-v1-windows-x64.zip` so that `.work\toolchain\bin\cmake.exe` exists, or set `PSXRECOMP_TOOLCHAIN_DIR` to the extracted folder that contains `bin`.
 
 ```powershell
-$env:PINK_FPS = "unlocked"
+python pursuit.py build --disc "$HOME\Documents\PS1\Pink Panther"
 python pursuit.py play
 ```
 
-## Checks
+If you use a project virtual environment, substitute `.\.venv\Scripts\python.exe` for `python`.
 
-Run `python -m unittest discover -s tests -v` for source tests. Set
-`PINK_PURSUIT_DISC` to include the local overlay checks. After a build,
-`python tests/smoke.py` plays scripted inputs with separate memory cards
-and checks captured frames and the runtime report. Capture mode disables
-threaded interpolation. CI compiles a synthetic program with the runtime
-without using the disc. Windows gameplay testing covers the opening area.
+### Linux and macOS
 
-See [boot verification](docs/rea.md) and [overlay mapping](docs/overlays.md).
+Install Clang, CMake, Ninja, pkg-config, zlib and the platform OpenGL development libraries. On macOS, install the Xcode command-line tools and use Homebrew for CMake, Ninja, pkg-config and SDL3. The [native build workflow](.github/workflows/platforms.yml) lists the Ubuntu packages. See the [pinned engine build guide](https://github.com/RetroPortingToolKit/psxrecomp/blob/229ab6d9ba693bf2f021b5cdce28e8b18abe57a7/docs/BUILDING.md) for other toolchains.
+
+```sh
+python3 pursuit.py build --disc "/path/to/Pink Panther"
+python3 pursuit.py play
+```
+
+### After the first build
+
+`build` verifies the disc and remembers its location. You can supply the CUE itself or a folder containing exactly one CUE.
+
+| Task | Command |
+| --- | --- |
+| Start the game directly | `python pursuit.py play` |
+| Open the launcher for display and input settings | `python pursuit.py launcher` |
+| Check a disc or remember its new location | `python pursuit.py check --disc "/path/to/game.cue"` |
+| Rebuild with fewer parallel jobs | `python pursuit.py build --jobs 4` |
+
+The executable is in `build/release/` and memory cards are in `saves/`. Use `pursuit.py` to pass the correct disc and save locations automatically. An explicit `--disc` takes priority over `PINK_PURSUIT_DISC` and the remembered path.
+
+## Controls
+
+| PlayStation input | Keyboard | Xbox-style controller |
+| --- | --- | --- |
+| D-pad | Arrow keys | D-pad |
+| Start / Select | Enter / Right Shift | Start / Back |
+| Cross / Circle | X / S | A / B |
+| Square / Triangle | Z / A | X / Y |
+| L1 / R1 | Q / W | Left / Right bumper |
+| L2 / R2 | E / R | Left / Right trigger |
+
+## Resolution and frame rate
+
+The default **6× internal resolution** targets 1440 lines for 240-line content. The initial window is 1280 × 960 and preserves the original 4:3 framing. Change internal resolution in the launcher's Display settings or use `PSX_INTERNAL_RESOLUTION` for one session. Higher resolutions sharpen polygon edges while retaining the original sprite and texture detail.
+
+The [experimental OpenGL presenter](src/pink_present.inc) estimates motion between completed frames and generates intermediate images. The game simulation and audio keep their original timing. This can introduce visual artifacts or input latency. It requires both rendering and presentation threads with VSync off, as configured in [game.toml](game.toml).
+
+| `PINK_FPS` | Presentation mode |
+| --- | --- |
+| `display` | Default. Follow the monitor's refresh rate above 60 Hz. |
+| `native` | Show only original game frames. Use this if you see ghosting or prefer lower latency. |
+| `61`–`500` | Request a specific presentation rate, such as `120` or `144`. |
+| `unlocked` | Generate as many intermediate images as the GPU can finish before the next game frame. GPU load can be high. |
+
+For example, try 4K internal rendering with a 120 Hz target.
+
+**PowerShell**
+
+```powershell
+$env:PSX_INTERNAL_RESOLUTION = "4k"
+$env:PINK_FPS = "120"
+python pursuit.py play
+```
+
+**Linux or macOS**
+
+```sh
+PSX_INTERNAL_RESOLUTION=4k PINK_FPS=120 python3 pursuit.py play
+```
+
+Open a fresh PowerShell session to return to the defaults. On Linux and macOS the example applies to that launch only.
+
+## Development and testing
+
+[REA](https://github.com/morluto/rea) [verifies the boot executable](docs/rea.md). [PSXRecomp](https://github.com/RetroPortingToolKit/psxrecomp) translates the resident MIPS program and [eight executable overlays](docs/overlays.md) into C, then links the native code with the PlayStation runtime. The runtime can interpret code when a native match is unavailable.
+
+```sh
+python -m unittest discover -s tests -v
+python tests/smoke.py
+```
+
+The unit tests can run without a disc. Set `PINK_PURSUIT_DISC` to include the disc-backed overlay check. The smoke test requires a completed build and the original disc. It runs a scripted opening sequence with isolated memory cards, then checks the runtime report and captured frames under `build/smoke/`. Capture mode disables threaded interpolation, so test high-refresh presentation separately during normal play.
