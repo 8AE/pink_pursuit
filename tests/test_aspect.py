@@ -133,6 +133,7 @@ class AspectTests(unittest.TestCase):
             with patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("PINK_ASPECT", None)
                 self.assertEqual(pursuit.resolve_aspect(None), "auto")
+                self.assertIsNone(pursuit.resolve_aspect(None, remember=False))
             with self.assertRaises(ValueError):
                 pursuit.resolve_aspect("21:9")
 

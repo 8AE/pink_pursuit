@@ -100,10 +100,14 @@ NODE_ARCHIVES = {
 }
 
 
-def resolve_aspect(source: str | None) -> str | None:
-    """Return 4:3, 16:9 or auto. CLI wins over PINK_ASPECT and the remembered value."""
+def resolve_aspect(source: str | None, remember: bool = True) -> str | None:
+    """Return 4:3, 16:9 or auto. CLI wins over PINK_ASPECT and the remembered value.
+
+    The launcher keeps its own Display choice, so a remembered CLI value is
+    applied only for direct play unless --aspect or PINK_ASPECT is set.
+    """
     text = source or os.environ.get("PINK_ASPECT")
-    if not text and ASPECT_FILE.is_file():
+    if not text and remember and ASPECT_FILE.is_file():
         text = ASPECT_FILE.read_text(encoding="utf-8").strip()
     if not text:
         return None
@@ -387,7 +391,7 @@ def main() -> None:
             return
         if not GAME.is_file():
             raise RuntimeError("Run pursuit.py build first.")
-        aspect = resolve_aspect(args.aspect)
+        aspect = resolve_aspect(args.aspect, remember=args.command != "launcher")
         if args.aspect:
             remember_aspect(aspect)
         env = os.environ.copy()
