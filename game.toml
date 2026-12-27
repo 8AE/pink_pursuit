@@ -49,6 +49,22 @@ render_thread = true
 present_thread = true
 vsync = "off"
 
+# Native-wide 16:9 is selected at runtime (PINK_ASPECT or the launcher).
+# 4:3 stays the default and is a mathematical identity.
+# nw_hud_corners stays off: the thirds translate moves each primitive on its
+# own, which tears floor meshes and splits HUD groups that cross a zone edge.
+# Native-wide already shifts the whole frame together, so the HUD stays intact
+# in the authored 4:3 area.
+[widescreen]
+gte_game_mode = true
+native_wide = true
+auto_ui_squash = true
+nw_hud_corners = false
+precise_nclip = true
+
+[widescreen.cull]
+auto_screen_x = true
+
 [controller]
 default_mode = "digital"
 

@@ -24,6 +24,8 @@ ENGINE = ROOT / "psxrecomp"
 BUILD = ROOT / "build"
 GAME = BUILD / "release" / ("PinkPursuit.exe" if os.name == "nt" else "PinkPursuit")
 CUE_FILE = BUILD / "disc" / "source.txt"
+ASPECT_FILE = BUILD / "aspect.txt"
+ASPECT_CHOICES = ("4:3", "16:9", "auto")
 CONFIG = tomllib.loads((ROOT / "game.toml").read_text(encoding="utf-8"))
 TOOLCHAIN = ROOT / ".work" / "toolchain"
 TOOLCHAIN_BIN = TOOLCHAIN / "bin"
@@ -96,6 +98,31 @@ NODE_ARCHIVES = {
         "c43161714546e5d65752727747aa2cec49248b03429bc26d406a8c1b097cee85",
     ),
 }
+
+
+def resolve_aspect(source: str | None, remember: bool = True) -> str | None:
+    """Return 4:3, 16:9 or auto. CLI wins over PINK_ASPECT and the remembered value.
+
+    The launcher keeps its own Display choice, so a remembered CLI value is
+    applied only for direct play unless --aspect or PINK_ASPECT is set.
+    """
+    text = source or os.environ.get("PINK_ASPECT")
+    if not text and remember and ASPECT_FILE.is_file():
+        text = ASPECT_FILE.read_text(encoding="utf-8").strip()
+    if not text:
+        return None
+    aliases = {"classic": "4:3", "4/3": "4:3", "widescreen": "16:9", "16/9": "16:9", "window": "auto"}
+    aspect = aliases.get(text, text)
+    if aspect not in ASPECT_CHOICES:
+        raise ValueError('Aspect must be 4:3, 16:9 or auto.')
+    return aspect
+
+
+def remember_aspect(aspect: str | None) -> None:
+    if not aspect:
+        return
+    ASPECT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ASPECT_FILE.write_text(aspect + "\n", encoding="utf-8")
 
 
 def resolve_cue(source: str | None) -> Path:
@@ -348,6 +375,8 @@ def main() -> None:
     parser.add_argument("command", choices=["check", "build", "play", "launcher"])
     parser.add_argument("--disc", help="original CUE or its folder (remembered locally after check/build)")
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8))
+    parser.add_argument("--aspect", choices=ASPECT_CHOICES,
+                        help="4:3 original, 16:9 widescreen, or auto window aspect")
     args = parser.parse_args()
     try:
         cue = resolve_cue(args.disc)
@@ -362,9 +391,15 @@ def main() -> None:
             return
         if not GAME.is_file():
             raise RuntimeError("Run pursuit.py build first.")
+        aspect = resolve_aspect(args.aspect, remember=args.command != "launcher")
+        if args.aspect:
+            remember_aspect(aspect)
+        env = os.environ.copy()
+        if aspect:
+            env["PINK_ASPECT"] = aspect
         flag = "--launcher" if args.command == "launcher" else "--no-launcher"
         subprocess.run([GAME, flag, "--disc", cue, "--memcard-dir", ROOT / "saves"],
-                       cwd=GAME.parent, check=True)
+                       cwd=GAME.parent, env=env, check=True)
     except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Pink Pursuit: {error}\n")
 
