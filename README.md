@@ -69,6 +69,33 @@ The executable is in `build/release/` and memory cards are in `saves/`. Use `pur
 
 The default **6× internal resolution** targets 1440 lines for 240-line content. The initial window is 1280 × 960 and preserves the original 4:3 framing. Change internal resolution in the launcher's Display settings or use `PSX_INTERNAL_RESOLUTION` for one session. Higher resolutions sharpen polygon edges while retaining the original sprite and texture detail.
 
+## Aspect ratio
+
+The game starts in the original **4:3** view. **16:9 widescreen** expands the horizontal field of view: the runtime widens the 3D projection and draw bounds, then presents the wider frame without stretching Pink Panther or the HUD. Menus, logos and movies stay 4:3 inside the wide window.
+
+| Mode | Window | What you see |
+| --- | --- | --- |
+| `4:3` | 1280 × 960 | Original framing. |
+| `16:9` | 1280 × 720 | Wider 3D view. |
+| `auto` | follows the window, up to 16:9 | Live resize between 4:3 and 16:9. |
+
+Pick the mode in the launcher's Display settings, pass `--aspect` to `pursuit.py play` or `pursuit.py launcher`, or set `PINK_ASPECT` for one session.
+
+**Linux or macOS**
+
+```sh
+python3 pursuit.py play --aspect 16:9
+PINK_ASPECT=16:9 python3 pursuit.py play
+```
+
+**PowerShell**
+
+```powershell
+python pursuit.py play --aspect 16:9
+$env:PINK_ASPECT = "16:9"
+python pursuit.py play
+```
+
 The [experimental presenter](src/pink_present.inc) estimates motion between completed frames and generates intermediate images. Windows and Linux draw those images with OpenGL. macOS uses the [Metal presenter](src/pink_metal.mm) for the same rate modes. The game simulation and audio keep their original timing. This can introduce visual artifacts or input latency. It requires both rendering and presentation threads with VSync off, as configured in [game.toml](game.toml).
 
 | `PINK_FPS` | Presentation mode |

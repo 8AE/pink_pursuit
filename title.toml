@@ -9,3 +9,5 @@ netplay = false
 static_overlays = true
 definitions = ["PSX_TITLE_DEFAULT_SCALE=6"]
 pgxp = true
+hook_sources = ["src/pink_aspect.c", "src/pink_widescreen.c"]
+include_directories = ["src"]

@@ -14,6 +14,7 @@
 #import <dispatch/dispatch.h>
 
 #include "pink_metal.h"
+#include "pink_aspect.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -358,6 +359,16 @@ static void present_texture(id<MTLTexture> source, id<MTLRenderPipelineState> pi
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
         id<MTLCommandBuffer> cmd = [Queue() commandBuffer];
         id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
+        /* Keep the captured frame's proportions. A 4:3 picture in a 16:9 window
+         * pillarboxes; a 16:9 picture in a taller window letterboxes. */
+        int src_w = metal.width > 0 ? metal.width : ww;
+        int src_h = metal.height > 0 ? metal.height : wh;
+        int dx = 0, dy = 0, dw = ww, dh = wh;
+        pink_aspect_fit(src_w, src_h, ww, wh, &dx, &dy, &dw, &dh);
+        MTLViewport viewport = {
+            (double)dx, (double)dy, (double)dw, (double)dh, 0.0, 1.0
+        };
+        [enc setViewport:viewport];
         if (bind) bind(enc);
         encode_fullscreen(enc, pipeline);
         [enc endEncoding];
@@ -366,8 +377,8 @@ static void present_texture(id<MTLTexture> source, id<MTLRenderPipelineState> pi
         [cmd waitUntilCompleted];
         if (!metal.logged) {
             metal.logged = 1;
-            fprintf(stdout, "psxrecomp: metal present %dx%d drawable=%s\n",
-                    ww, wh, drawable ? "yes" : "offscreen");
+            fprintf(stdout, "psxrecomp: metal present %dx%d source=%dx%d dest=%dx%d+%d+%d drawable=%s\n",
+                    ww, wh, src_w, src_h, dw, dh, dx, dy, drawable ? "yes" : "offscreen");
             fflush(stdout);
         }
     }

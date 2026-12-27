@@ -12,3 +12,4 @@ psxrecomp_add_title()
 # Keep the pinned engine pristine. Only the present thread sees the new
 # samples. The simulation, audio mixer and native PS1 frame stay untouched.
 include(cmake/Presentation.cmake)
+include(cmake/Widescreen.cmake)

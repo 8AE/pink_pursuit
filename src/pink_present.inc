@@ -1,6 +1,7 @@
 /* Private to the present thread's GL context. It owns the retained color
  * image, never guest memory or a slot after the engine releases it. */
 static void gl_window_swap(void);
+#include "pink_aspect.h"
 #ifdef PINK_HAS_METAL
 #include "pink_metal.h"
 #endif
@@ -209,6 +210,29 @@ static void pink_estimate(GLuint current) {
     p_glUseProgram(pink.sample);
 }
 
+/* Fit the retained native/interpolated image into the current drawable
+ * without stretching. 4:3 and 16:9 both keep square pixels; a resized
+ * window letterboxes or pillarboxes the leftover bands. */
+static void pink_fit_drawable(int src_w, int src_h, int *dst_w, int *dst_h,
+                              int *x, int *y, int *w, int *h) {
+    int ww = 0, wh = 0;
+    SDL_GL_GetDrawableSize(s_win, &ww, &wh);
+    if (ww < 1) ww = src_w;
+    if (wh < 1) wh = src_h;
+    pink_aspect_fit(src_w, src_h, ww, wh, x, y, w, h);
+    if (dst_w) *dst_w = ww;
+    if (dst_h) *dst_h = wh;
+}
+
+static void pink_draw_fitted(int src_w, int src_h) {
+    int ww, wh, x, y, w, h;
+    pink_fit_drawable(src_w, src_h, &ww, &wh, &x, &y, &w, &h);
+    glViewport(0, 0, ww, wh);
+    glClearColor(0.f, 0.f, 0.f, 1.f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glViewport(x, y, w, h);
+}
+
 static void pink_present(int slot, int w, int h) {
     const uint64_t now = SDL_GetPerformanceCounter();
     if (!pink.started) pink.started = now;
@@ -254,6 +278,7 @@ static void pink_present(int slot, int w, int h) {
             else
 #endif
             {
+            pink_draw_fitted(w, h);
             p_glUniform1f(pink.phase, alpha);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             }
@@ -280,7 +305,15 @@ static void pink_present(int slot, int w, int h) {
             glBindTexture(GL_TEXTURE_2D, 0);
             p_glActiveTexture(PSXGL_TEXTURE0 + 1);
             glBindTexture(GL_TEXTURE_2D, 0);
-            p_glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            {
+                int ww, wh, x, y, dw, dh;
+                pink_fit_drawable(w, h, &ww, &wh, &x, &y, &dw, &dh);
+                glViewport(0, 0, ww, wh);
+                glClearColor(0.f, 0.f, 0.f, 1.f);
+                glClear(GL_COLOR_BUFFER_BIT);
+                p_glBlitFramebuffer(0, 0, w, h, x, y, x + dw, y + dh,
+                                    GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            }
             }
         }
         if (step) {

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -45,6 +46,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disc", help="original CUE or its directory, defaults to the remembered disc")
     parser.add_argument("--timeout", type=int, default=240, help="maximum run time in seconds")
+    parser.add_argument("--aspect", choices=("4:3", "16:9", "auto"), default="4:3",
+                        help="display aspect for this capture; 16:9 uses a 854x480 window")
+    parser.add_argument("--capture-size", help="override the capture drawable, as WxH")
     args = parser.parse_args()
     try:
         if not GAME.is_file():
@@ -54,14 +58,17 @@ def main() -> None:
         root.mkdir(parents=True, exist_ok=True)
         run = Path(tempfile.mkdtemp(prefix="run-", dir=root))
         print(f"Smoke test output in {run}", flush=True)
+        capture = args.capture_size or ("854x480" if args.aspect != "4:3" else "640x480")
         command = [
             GAME, "--no-launcher", "--disc", cue, "--memcard-dir", run / "cards",
-            "--capture-size", "640x480", "--capture-out", run,
+            "--capture-size", capture, "--capture-out", run,
             "--input-script", Path(__file__).resolve().with_name("opening.txt"),
             "--capture-from", str(FIRST), "--capture-to", str(LAST), "--capture-every", str(STEP),
         ]
+        env = os.environ.copy()
+        env["PINK_ASPECT"] = args.aspect
         with (run / "runtime.log").open("wb") as log:
-            subprocess.run(command, cwd=run, stdout=log, stderr=subprocess.STDOUT,
+            subprocess.run(command, cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT,
                            timeout=args.timeout, check=True)
         check_report(json.loads((run / "psx_last_run_report.json").read_bytes()))
         frames = range(FIRST, LAST + 1, STEP)
