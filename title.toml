@@ -7,3 +7,5 @@ preloaded_mods = "NONE"
 bios_stems = ["OpenBIOS"]
 netplay = false
 static_overlays = true
+definitions = ["PSX_TITLE_DEFAULT_SCALE=6"]
+pgxp = true

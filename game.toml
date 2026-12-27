@@ -42,6 +42,12 @@ overlay_cache = true
 [video]
 renderer = "opengl"
 aspect_ratio = "4:3"
+internal_resolution = "6x"
+resolution_reference_lines = 240
+window_width = 1280
+render_thread = true
+present_thread = true
+vsync = "off"
 
 [controller]
 default_mode = "digital"
