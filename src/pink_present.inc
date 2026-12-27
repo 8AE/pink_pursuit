@@ -144,8 +144,13 @@ static void pink_shutdown(void) {
 
 static int pink_init(int w, int h) {
 #ifdef PINK_HAS_METAL
-    if (pink_metal_ready() || pink_metal_init(s_win))
-        return pink_metal_prepare(w, h);
+    if (pink_metal_ready() || pink_metal_init(s_win)) {
+        if (!pink_metal_prepare(w, h)) return 0;
+        pink.width = w;
+        pink.height = h;
+        pink.last = 0;
+        return 1;
+    }
 #endif
     if (!pink.vao) {
         pink.estimate = build_program(pink_vertex, pink_motion);

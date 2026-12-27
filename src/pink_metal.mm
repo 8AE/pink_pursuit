@@ -149,7 +149,7 @@ static void log_nserror(const char *what, NSError *error) {
 }
 
 static id<MTLRenderPipelineState> make_pipeline_for(id<MTLDevice> device, id<MTLLibrary> library,
-                                                    NSString *fragment) {
+                                                    NSString *fragment, MTLPixelFormat format) {
     NSError *error = nil;
     id<MTLFunction> vs = [library newFunctionWithName:@"pink_vs"];
     id<MTLFunction> fs = [library newFunctionWithName:fragment];
@@ -161,7 +161,7 @@ static id<MTLRenderPipelineState> make_pipeline_for(id<MTLDevice> device, id<MTL
     MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
     desc.vertexFunction = vs;
     desc.fragmentFunction = fs;
-    desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    desc.colorAttachments[0].pixelFormat = format;
     id<MTLRenderPipelineState> pipeline = [device newRenderPipelineStateWithDescriptor:desc error:&error];
     if (!pipeline) {
         char what[96];
@@ -171,8 +171,8 @@ static id<MTLRenderPipelineState> make_pipeline_for(id<MTLDevice> device, id<MTL
     return pipeline;
 }
 
-static id<MTLRenderPipelineState> make_pipeline(NSString *fragment) {
-    return make_pipeline_for(Device(), (__bridge id<MTLLibrary>)metal.library, fragment);
+static id<MTLRenderPipelineState> make_pipeline(NSString *fragment, MTLPixelFormat format) {
+    return make_pipeline_for(Device(), (__bridge id<MTLLibrary>)metal.library, fragment, format);
 }
 
 static void on_main(void (^block)(void)) {
@@ -230,9 +230,9 @@ int pink_metal_init(SDL_Window *window) {
             return 0;
         }
         metal.library = (void *)CFBridgingRetain(library);
-        metal.blit = (void *)CFBridgingRetain(make_pipeline(@"pink_blit"));
-        metal.motion = (void *)CFBridgingRetain(make_pipeline(@"pink_motion"));
-        metal.sample = (void *)CFBridgingRetain(make_pipeline(@"pink_sample"));
+        metal.blit = (void *)CFBridgingRetain(make_pipeline(@"pink_blit", MTLPixelFormatBGRA8Unorm));
+        metal.motion = (void *)CFBridgingRetain(make_pipeline(@"pink_motion", MTLPixelFormatRGBA16Float));
+        metal.sample = (void *)CFBridgingRetain(make_pipeline(@"pink_sample", MTLPixelFormatBGRA8Unorm));
         if (!metal.queue || !metal.blit || !metal.motion || !metal.sample || !attach_layer(window)) {
             fprintf(stdout, "Pink Pursuit: Metal presenter setup failed; keeping OpenGL presentation\n");
             pink_metal_shutdown();
@@ -275,23 +275,36 @@ const char *pink_metal_device_name(void) {
     return metal.ready ? metal.device_name : "";
 }
 
+static int targets_ready(int width, int height) {
+    return metal.previous && metal.current && metal.flow && metal.pixels
+        && metal.width == width && metal.height == height;
+}
+
 static int ensure_targets(int width, int height) {
     if (width < 1 || height < 1) return 0;
-    if (metal.current && metal.width == width && metal.height == height) return 1;
+    if (targets_ready(width, height)) return 1;
     release_obj(&metal.previous);
     release_obj(&metal.current);
     release_obj(&metal.flow);
-    metal.previous = (void *)CFBridgingRetain(make_tex(MTLPixelFormatRGBA8Unorm, width, height, NO));
-    metal.current = (void *)CFBridgingRetain(make_tex(MTLPixelFormatRGBA8Unorm, width, height, NO));
-    metal.flow = (void *)CFBridgingRetain(make_tex(MTLPixelFormatRGBA16Float, 128, 90, YES));
-    metal.width = width;
-    metal.height = height;
     metal.captured = 0;
+    metal.width = 0;
+    metal.height = 0;
+    id<MTLTexture> previous = make_tex(MTLPixelFormatRGBA8Unorm, width, height, NO);
+    id<MTLTexture> current = make_tex(MTLPixelFormatRGBA8Unorm, width, height, NO);
+    id<MTLTexture> flow = make_tex(MTLPixelFormatRGBA16Float, 128, 90, YES);
     size_t bytes = (size_t)width * (size_t)height * 4u;
     uint8_t *pixels = (uint8_t *)realloc(metal.pixels, bytes);
-    if (!pixels) return 0;
+    if (!previous || !current || !flow || !pixels) {
+        if (pixels) metal.pixels = pixels;
+        return 0;
+    }
+    metal.previous = (void *)CFBridgingRetain(previous);
+    metal.current = (void *)CFBridgingRetain(current);
+    metal.flow = (void *)CFBridgingRetain(flow);
     metal.pixels = pixels;
-    return metal.previous && metal.current && metal.flow;
+    metal.width = width;
+    metal.height = height;
+    return 1;
 }
 
 int pink_metal_prepare(int width, int height) {
@@ -431,9 +444,12 @@ int pink_metal_orientation_self_test(void) {
             log_nserror("Metal shader compile failed", error);
             return 0;
         }
-        id<MTLRenderPipelineState> blit = make_pipeline_for(device, library, @"pink_blit");
+        id<MTLRenderPipelineState> blit = make_pipeline_for(device, library, @"pink_blit",
+                                                            MTLPixelFormatBGRA8Unorm);
+        id<MTLRenderPipelineState> motion = make_pipeline_for(device, library, @"pink_motion",
+                                                              MTLPixelFormatRGBA16Float);
         id<MTLCommandQueue> queue = [device newCommandQueue];
-        if (!blit || !queue) return 0;
+        if (!blit || !motion || !queue) return 0;
 
         const int width = 8, height = 8;
         uint8_t gl_rgba[8 * 8 * 4];
@@ -495,7 +511,35 @@ int pink_metal_orientation_self_test(void) {
         const uint8_t *bottom = presented + (((height - 2) * width) + 4) * 4;
         int top_is_red = top[2] > 200 && top[0] < 40;
         int bottom_is_blue = bottom[0] > 200 && bottom[2] < 40;
-        return top_is_red && bottom_is_blue;
+        if (!top_is_red || !bottom_is_blue) return 0;
+
+        /* Motion writes an RGBA16Float field. A BGRA8 pipeline cannot bind here. */
+        MTLTextureDescriptor *flow_desc =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                               width:128
+                                                              height:90
+                                                           mipmapped:NO];
+        flow_desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        flow_desc.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> flow = [device newTextureWithDescriptor:flow_desc];
+        if (!flow) return 0;
+        MTLRenderPassDescriptor *motion_pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        motion_pass.colorAttachments[0].texture = flow;
+        motion_pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        motion_pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLCommandBuffer> motion_cmd = [queue commandBuffer];
+        id<MTLRenderCommandEncoder> motion_enc = [motion_cmd renderCommandEncoderWithDescriptor:motion_pass];
+        if (!motion_enc) return 0;
+        [motion_enc setRenderPipelineState:motion];
+        [motion_enc setFragmentTexture:image atIndex:0];
+        [motion_enc setFragmentTexture:image atIndex:1];
+        float pixel[2] = {1.f / 240.f, 1.f / 240.f};
+        [motion_enc setFragmentBytes:pixel length:sizeof pixel atIndex:0];
+        [motion_enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [motion_enc endEncoding];
+        [motion_cmd commit];
+        [motion_cmd waitUntilCompleted];
+        return motion_cmd.status == MTLCommandBufferStatusCompleted;
     }
 }
 
