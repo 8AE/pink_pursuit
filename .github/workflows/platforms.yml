@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'CMakeLists.txt'
+      - 'src/**'
+      - 'cmake/**'
       - 'title.toml'
       - 'psxrecomp'
       - 'recomp-ui'
@@ -59,7 +61,7 @@ jobs:
         run: |
           cmake -S psxrecomp/recompiler -B psxrecomp/recompiler/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DBUILD_TESTING=OFF
           cmake --build psxrecomp/recompiler/build --target psxrecomp-game psxrecomp-bios --parallel 3
-          python tests/fixture.py
+          python tests/fixture.py --cc clang
       - name: Link the native runtime and launcher with the test program
         run: |
           cmake -S build/fixture -B build/fixture/runtime -G Ninja \

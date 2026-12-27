@@ -23,26 +23,56 @@ def synthetic_exe(entry: int, stack: int) -> bytes:
     struct.pack_into("<4I", image, 0x10, entry, 0, entry, 2048)
     struct.pack_into("<I", image, 0x30, stack)
     struct.pack_into(
-        "<8I", image, 2048,
+        "<9I", image, 2048,
         0x24080004,  # addiu t0, zero, 4
-        0x24020000,  # addiu v0, zero, 0
-        0x00481021,  # loop: addu v0, v0, t0
+        0x24090000,  # addiu t1, zero, 0
+        0x01284821,  # loop: addu t1, t1, t0
         0x2508FFFF,  # addiu t0, t0, -1
         0x1500FFFD,  # bne t0, zero, loop
         0x00000000,  # nop
+        0x01201021,  # addu v0, t1, zero
         0x03E00008,  # jr ra
         0x00000000,  # nop
     )
-    return image
+    return bytes(image)
+
+
+def check_native(cc: str, entry: int, sources: list[Path]) -> None:
+    """Execute the emitted function in isolation with no hardware interrupts."""
+    harness = STAGE / "check.c"
+    harness.write_text(
+        """#include "psx_runtime.h"
+volatile uint32_t g_psx_last_fn_entry;
+void psx_check_interrupts_at(CPUState *cpu, uint32_t resume_pc) {}
+extern void ENTRY(CPUState *);
+int main(void) {
+    CPUState cpu = {0};
+    cpu.gpr[31] = 0x80000000u;
+    ENTRY(&cpu);
+    return cpu.gpr[2] == 10 && cpu.pc == 0x80000000u ? 0 : 1;
+}
+""",
+        encoding="ascii",
+    )
+    output = STAGE / ("check.exe" if os.name == "nt" else "check")
+    subprocess.run(
+        [cc, "-std=gnu11", "-DPSX_NO_DEBUG_TOOLS", f"-DENTRY=func_{entry:08X}",
+         "-I", ROOT / "psxrecomp/runtime/include", harness, *sources, "-o", output],
+        check=True,
+    )
+    subprocess.run([output], check=True, timeout=10)
+    print("The native function returned 10 and resumed at the expected address.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recompiler", type=Path, default=EMITTER)
+    parser.add_argument("--cc", help="also run a native check with the given Clang or GCC executable")
     args = parser.parse_args()
     emitter = args.recompiler.resolve(strict=True)
 
-    for name in ("CMakeLists.txt", "title.toml", "VERSION", "aot/overlays.json"):
+    for name in ("CMakeLists.txt", "title.toml", "VERSION", "aot/overlays.json",
+                 "cmake/Presentation.cmake", "src/pink_present.inc"):
         (STAGE / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, STAGE / name)
 
@@ -62,13 +92,18 @@ def main() -> None:
     seeds.parent.mkdir(parents=True, exist_ok=True)
     seeds.write_text(f"0x{entry:08X}\n", encoding="ascii")
 
-    subprocess.run(
+    result = subprocess.run(
         [emitter, "--config", STAGE / "game.toml", "--project-root", ROOT / "psxrecomp"],
-        cwd=STAGE, check=True,
+        cwd=STAGE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
+    if result.returncode:
+        raise SystemExit(result.stdout.decode("utf-8", errors="replace"))
     generated = STAGE / "build" / "generated" / "game"
-    if not (generated / "FIXTURE.EXE_dispatch.c").is_file() or not any(generated.glob("FIXTURE.EXE_full*.c")):
+    sources = sorted(generated.glob("FIXTURE.EXE_full*.c"))
+    if not (generated / "FIXTURE.EXE_dispatch.c").is_file() or not sources:
         raise SystemExit("The synthetic program did not produce a dispatch table and C code")
+    if args.cc:
+        check_native(args.cc, entry, sources)
     print(f"Ready to configure the CI title in {STAGE}")
 
 
