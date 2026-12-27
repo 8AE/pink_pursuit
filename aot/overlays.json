@@ -1,0 +1,177 @@
+{
+  "schema": "psxrecomp AOT methods v1",
+  "game_id": "SLUS-01451",
+  "disc_hashes": {
+    "sha256": "1bbb4488d8528ebfdd004f8b0474d54cbaeae94cbaaadca0afca0d1b4f553117"
+  },
+  "static_output": "build/generated/game/overlays_static.c",
+  "expected_records": 8,
+  "strict_bounds": true,
+  "generic_exclude_files": [
+    {
+      "files": [
+        "OVR/MENU.BIN",
+        "OVR/DEMO.BIN",
+        "OVR/LEVEL02.BIN",
+        "OVR/LEVEL05.BIN",
+        "OVR/LEVEL07.BIN",
+        "OVR/LEVEL08.BIN",
+        "OVR/LEVEL09.BIN",
+        "OVR/LEVEL12.BIN"
+      ],
+      "reason": "The MWo1 header specifies a smaller text extent than the whole file. Use only verified text."
+    },
+    {
+      "files": [
+        "OVR/LEVEL01.BIN",
+        "OVR/LEVEL03.BIN",
+        "OVR/LEVEL04.BIN",
+        "OVR/LEVEL06.BIN",
+        "OVR/LEVEL10.BIN",
+        "OVR/LEVEL11.BIN"
+      ],
+      "reason": "Each MWo1 file contains eight zero bytes in place of text."
+    }
+  ],
+  "checks": [
+    {
+      "method": "words",
+      "file": "SLUS_014.51",
+      "base": "0x80010000",
+      "file_offset": "0x800",
+      "values": {
+        "0x80065550": "0x801d0000",
+        "0x80065554": "0x801e96e8",
+        "0x80065558": "0x801ebee8",
+        "0x8006555c": "0x801ebee8",
+        "0x80065560": "0x801ebee8",
+        "0x80065564": "0x801ebee8",
+        "0x80065568": "0x801ebee8",
+        "0x8006556c": "0x801ebee8",
+        "0x80065570": "0x801ebee8",
+        "0x80065574": "0x801ebee8",
+        "0x80065578": "0x801ebee8",
+        "0x8006557c": "0x801ebee8",
+        "0x80065580": "0x801ebee8",
+        "0x80065584": "0x801ebee8"
+      }
+    }
+  ],
+  "images": [
+    {
+      "method": "fixed_address_extents",
+      "allow_missing": true,
+      "extents": [
+        {
+          "file": "OVR/MENU.BIN",
+          "address": "0x40",
+          "load_addr": "0x801d0040",
+          "size": "0xbc70",
+          "sha256": "59a6a6dfffc39d6039aab3c28f1eb2c6520791139610eb10159b09ba3f5580bc",
+          "entries": [
+            "0x801d4088",
+            "0x801d4d40",
+            "0x801d581c",
+            "0x801d59b4",
+            "0x801d5edc",
+            "0x801d5fa4",
+            "0x801d6584",
+            "0x801d7fd4",
+            "0x801d8504",
+            "0x801d8570",
+            "0x801d9154",
+            "0x801da55c",
+            "0x801db324",
+            "0x801db34c",
+            "0x801db370",
+            "0x801db3fc",
+            "0x801db494",
+            "0x801db700",
+            "0x801dbc18"
+          ]
+        },
+        {
+          "file": "OVR/DEMO.BIN",
+          "address": "0x40",
+          "load_addr": "0x801e9728",
+          "size": "0xce8",
+          "sha256": "91c9765adb27cd5437e47b451fcdf918bf9bb439bcbd60e51dfd25630295db8d",
+          "entries": [
+            "0x801e9848"
+          ]
+        },
+        {
+          "file": "OVR/LEVEL02.BIN",
+          "address": "0x40",
+          "load_addr": "0x801ebf28",
+          "size": "0x1b8",
+          "sha256": "06f118cd7acc7760921d26759af9e6c596f69ef4bfc4b160271db062be83cfc6",
+          "entries": [
+            "0x801ebf9c",
+            "0x801ec07c"
+          ]
+        },
+        {
+          "file": "OVR/LEVEL05.BIN",
+          "address": "0x40",
+          "load_addr": "0x801ebf28",
+          "size": "0x1ef8",
+          "sha256": "898d6873c5d4c3c6bf9472a3e4cdeab27ca45b35d02f049cd198dc11f974777e",
+          "entries": [
+            "0x801ec798",
+            "0x801ed994"
+          ]
+        },
+        {
+          "file": "OVR/LEVEL07.BIN",
+          "address": "0x40",
+          "load_addr": "0x801ebf28",
+          "size": "0x278",
+          "sha256": "fde56703a324b9a6dcf4cc110acd0caa761b6073e173ba3f34065b94646f518d",
+          "entries": [
+            "0x801ec104"
+          ]
+        },
+        {
+          "file": "OVR/LEVEL08.BIN",
+          "address": "0x40",
+          "load_addr": "0x801ebf28",
+          "size": "0x638",
+          "sha256": "59786a5bd4629aa33f865f02e6c44b45f0e9142b3ac97451f97666a199436919",
+          "entries": [
+            "0x801ebf28",
+            "0x801ec110",
+            "0x801ec1f0",
+            "0x801ec2e0",
+            "0x801ec47c"
+          ]
+        },
+        {
+          "file": "OVR/LEVEL09.BIN",
+          "address": "0x40",
+          "load_addr": "0x801ebf28",
+          "size": "0x2bf8",
+          "sha256": "fa9cb501943683215af62c4f337d93243d0893064bee1a531f2b3c37bc9fa5f0",
+          "entries": [
+            "0x801ec648",
+            "0x801ed4bc",
+            "0x801ed4cc"
+          ]
+        },
+        {
+          "file": "OVR/LEVEL12.BIN",
+          "address": "0x40",
+          "load_addr": "0x801ebf28",
+          "size": "0x3348",
+          "sha256": "3ea0c1e129e15f68b3a3fb1da0c564413d53dbf1653eea4464401a5a327171d2",
+          "entries": [
+            "0x801ec220",
+            "0x801ed8b8",
+            "0x801edd1c",
+            "0x801eeee4"
+          ]
+        }
+      ]
+    }
+  ]
+}

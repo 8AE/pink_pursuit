@@ -1,0 +1,9 @@
+[title]
+executable = "PinkPursuit"
+launcher = "recomp-ui"
+preloaded_mods = "NONE"
+
+[build]
+bios_stems = ["OpenBIOS"]
+netplay = false
+static_overlays = true

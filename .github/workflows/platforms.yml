@@ -1,0 +1,70 @@
+name: Native builds
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'CMakeLists.txt'
+      - 'title.toml'
+      - 'psxrecomp'
+      - 'recomp-ui'
+      - 'tests/fixture.py'
+      - '.github/workflows/platforms.yml'
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test disc and overlay checks
+        run: python -m unittest discover -s tests -v
+      - name: Linux prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang libgl-dev libasound2-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libegl-dev libdrm-dev libgbm-dev
+      - name: macOS prerequisites
+        if: runner.os == 'macOS'
+        run: brew install ninja sdl3
+      - name: Windows LLVM-MinGW, CMake, Ninja and SDL3
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/RetroPortingToolKit/RetroPorting-Toolchains/releases/download/v1.0.14/cmake-clang-v1-windows-x64.zip'
+          curl.exe -fLsS --retry 3 $url -o pack.zip
+          if ((Get-FileHash pack.zip).Hash -ne '28da9742385e7ff875b3d9311e8ed89dbdc84f27b6ecba2bc0d0acc11f6d2b4d') { throw 'Toolchain hash mismatch' }
+          $pack = Join-Path $env:RUNNER_TEMP 'toolchain'
+          New-Item -ItemType Directory $pack
+          tar -xf pack.zip -C $pack
+          "$pack\bin" >> $env:GITHUB_PATH
+          "PSXRECOMP_TOOLCHAIN_DIR=$pack" >> $env:GITHUB_ENV
+          "ZLIB_ROOT=$pack\deps" >> $env:GITHUB_ENV
+          "SDL3_DIR=$pack\deps\lib\cmake\SDL3" >> $env:GITHUB_ENV
+      - name: Compile emitters and translate a synthetic PS-X EXE
+        run: |
+          cmake -S psxrecomp/recompiler -B psxrecomp/recompiler/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DBUILD_TESTING=OFF
+          cmake --build psxrecomp/recompiler/build --target psxrecomp-game psxrecomp-bios --parallel 3
+          python tests/fixture.py
+      - name: Link the native runtime and launcher with the test program
+        run: |
+          cmake -S build/fixture -B build/fixture/runtime -G Ninja \
+            -DPSXRECOMP_ROOT="$GITHUB_WORKSPACE/psxrecomp" -DRECOMP_UI_ROOT="$GITHUB_WORKSPACE/recomp-ui" \
+            -DPSXRECOMP_BIOS_EMITTER_BUILD_DIR="$GITHUB_WORKSPACE/psxrecomp/recompiler/build" \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DPSX_ENABLE_VULKAN=OFF \
+            -DPSX_BUILD_MODE=release -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/fixture/runtime --target psx-runtime --parallel 3

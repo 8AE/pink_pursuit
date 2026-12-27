@@ -1,0 +1,53 @@
+# US PlayStation release. The build reads the original split-track CUE in place.
+
+[game]
+name = "Pink Panther: Pinkadelic Pursuit"
+id = "SLUS-01451"
+players = 1
+exe = "build/disc/SLUS_014.51"
+disc = "build/disc/Pink Panther - Pinkadelic Pursuit.cue"
+load_address = "0x80010000"
+entry_pc = "0x8001BC30"
+text_size = "0x00056000"
+stack_base = "0x801FFFF0"
+
+# Digests are for data Track 01 (first BINARY FILE / TRACK 01).
+[prepare_disc]
+in_place = true
+out_dir = "build/disc"
+bin_name = "Pink Panther - Pinkadelic Pursuit (Track 01).bin"
+cue_name = "Pink Panther - Pinkadelic Pursuit.cue"
+boot_exe = "SLUS_014.51"
+known_sizes = [125876688]
+known_md5 = [
+  "1437f90fa6558bfb613a542d828a7e60",
+]
+known_sha1 = [
+  "300cb7c456ba1218fc817ec993dc9166fb7a8916",
+]
+known_crc32 = [
+  "820241d6",
+]
+
+[recompiler]
+seeds = "build/seeds/entrypoints.txt"
+out_dir = "build/generated/game"
+strict = true
+
+[runtime]
+window_title = "Pink Panther: Pinkadelic Pursuit Recompiled"
+memcard_dir = "saves"
+overlay_cache = true
+
+[video]
+renderer = "opengl"
+aspect_ratio = "4:3"
+
+[controller]
+default_mode = "digital"
+
+# psxrecomp-toc-v1 identity of the complete 23-track disc.
+[netplay]
+require_cue = true
+required_tracks = 23
+required_disc_fp = "6eae3df6fb2b22aadd84479629df4f077e61ebe2fd248a9f0a0beefe32309e70"
