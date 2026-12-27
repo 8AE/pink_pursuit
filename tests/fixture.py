@@ -72,7 +72,8 @@ def main() -> None:
     emitter = args.recompiler.resolve(strict=True)
 
     for name in ("CMakeLists.txt", "title.toml", "VERSION", "aot/overlays.json",
-                 "cmake/Presentation.cmake", "src/pink_present.inc"):
+                 "cmake/Presentation.cmake", "src/pink_present.inc",
+                 "src/pink_metal.h", "src/pink_metal.mm"):
         (STAGE / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, STAGE / name)
 

@@ -1,0 +1,400 @@
+/* Apple Metal presenter for Pink Pursuit on macOS.
+ *
+ * PlayStation GPU work stays on the pinned OpenGL backend. Completed frames
+ * are read from the GL window, optionally motion-interpolated with Metal
+ * shaders, and shown through a CAMetalLayer. Hidden windows keep an offscreen
+ * Metal target so smoke and bench runs still exercise the Metal path. */
+
+#define GL_SILENCE_DEPRECATION 1
+#import <Cocoa/Cocoa.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <OpenGL/gl3.h>
+#import <SDL3/SDL.h>
+
+#include "pink_metal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char *kPinkMetalShader = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct VSOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+vertex VSOut pink_vs(uint vid [[vertex_id]]) {
+    float2 uv = float2((vid << 1) & 2, vid & 2);
+    VSOut out;
+    out.uv = uv;
+    out.position = float4(uv * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+fragment float4 pink_blit(VSOut in [[stage_in]],
+                          texture2d<float> image [[texture(0)]]) {
+    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
+    float2 uv = float2(in.uv.x, 1.0 - in.uv.y);
+    return float4(image.sample(s, uv).rgb, 1.0);
+}
+
+fragment float4 pink_motion(VSOut in [[stage_in]],
+                            texture2d<float> older [[texture(0)]],
+                            texture2d<float> newer [[texture(1)]],
+                            constant float2 &pixel [[buffer(0)]]) {
+    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
+    float2 uv = float2(in.uv.x, 1.0 - in.uv.y);
+    auto cost = [&](float2 delta) {
+        float2 offset = delta * pixel * 0.5;
+        float error = 0.0;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                float2 p = uv + float2(x, y) * pixel * 1.75;
+                float3 diff = older.sample(s, p - offset).rgb
+                            - newer.sample(s, p + offset).rgb;
+                error += dot(abs(diff), float3(0.30, 0.55, 0.15));
+            }
+        }
+        return error / 9.0 + dot(delta, delta) * 0.00012;
+    };
+    float2 best = float2(0.0);
+    float score = cost(best);
+    if (score > 0.009) {
+        for (int x = -10; x <= 10; ++x) {
+            float2 d = float2(x, 0);
+            float sCost = cost(d);
+            if (sCost < score) { score = sCost; best = d; }
+        }
+        for (int y = -6; y <= 6; ++y) {
+            float2 d = float2(best.x, y);
+            float sCost = cost(d);
+            if (sCost < score) { score = sCost; best = d; }
+        }
+    }
+    float confidence = 1.0 - smoothstep(0.04, 0.13, score);
+    return float4(best * pixel, confidence, 1.0);
+}
+
+fragment float4 pink_sample(VSOut in [[stage_in]],
+                            texture2d<float> older [[texture(0)]],
+                            texture2d<float> newer [[texture(1)]],
+                            texture2d<float> flow [[texture(2)]],
+                            constant float &phase [[buffer(0)]]) {
+    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
+    float2 uv = float2(in.uv.x, 1.0 - in.uv.y);
+    float3 a = older.sample(s, uv).rgb;
+    float3 b = newer.sample(s, uv).rgb;
+    float3 motion = flow.sample(s, uv).xyz;
+    float3 left = older.sample(s, uv - motion.xy * phase).rgb;
+    float3 right = newer.sample(s, uv + motion.xy * (1.0 - phase)).rgb;
+    float similarity = 1.0 - smoothstep(0.14, 0.42, length(left - right));
+    float moving = smoothstep(0.01, 0.06, length(a - b));
+    float3 nearest = phase < 0.5 ? a : b;
+    float3 mixed = mix(nearest, mix(left, right, phase), motion.z * moving * similarity);
+    return float4(mixed, 1.0);
+}
+)MSL";
+
+struct PinkMetal {
+    SDL_Window *window;
+    void *device;
+    void *queue;
+    void *library;
+    void *blit;
+    void *motion;
+    void *sample;
+    void *layer;
+    void *overlay;
+    void *previous;
+    void *current;
+    void *flow;
+    void *offscreen;
+    uint8_t *pixels;
+    int width, height, drawable_w, drawable_h;
+    int ready, logged, captured, hold;
+    char device_name[128];
+};
+
+static PinkMetal metal;
+
+static id<MTLDevice> Device(void) { return (__bridge id<MTLDevice>)metal.device; }
+static id<MTLCommandQueue> Queue(void) { return (__bridge id<MTLCommandQueue>)metal.queue; }
+static CAMetalLayer *Layer(void) { return (__bridge CAMetalLayer *)metal.layer; }
+
+static void release_obj(void **slot) {
+    if (*slot) {
+        CFRelease(*slot);
+        *slot = NULL;
+    }
+}
+
+static id<MTLTexture> make_tex(MTLPixelFormat format, int w, int h, BOOL render) {
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                                                 width:(NSUInteger)w
+                                                                                height:(NSUInteger)h
+                                                                             mipmapped:NO];
+    desc.usage = MTLTextureUsageShaderRead | (render ? MTLTextureUsageRenderTarget : 0);
+    /* CPU uploads through replaceRegion need Shared storage on Apple Silicon. */
+    desc.storageMode = render ? MTLStorageModePrivate : MTLStorageModeShared;
+    return [Device() newTextureWithDescriptor:desc];
+}
+
+static id<MTLRenderPipelineState> make_pipeline(NSString *fragment) {
+    NSError *error = nil;
+    id<MTLFunction> vs = [(__bridge id<MTLLibrary>)metal.library newFunctionWithName:@"pink_vs"];
+    id<MTLFunction> fs = [(__bridge id<MTLLibrary>)metal.library newFunctionWithName:fragment];
+    if (!vs || !fs) return nil;
+    MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
+    desc.vertexFunction = vs;
+    desc.fragmentFunction = fs;
+    desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    return [Device() newRenderPipelineStateWithDescriptor:desc error:&error];
+}
+
+static int attach_layer(SDL_Window *window) {
+    NSWindow *nswindow = (__bridge NSWindow *)SDL_GetPointerProperty(
+        SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+    if (!nswindow) return 0;
+    NSView *view = nswindow.contentView;
+    if (!view) return 0;
+    CAMetalLayer *layer = [CAMetalLayer layer];
+    layer.device = Device();
+    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    layer.framebufferOnly = NO;
+    layer.opaque = YES;
+    NSView *overlay = [[NSView alloc] initWithFrame:view.bounds];
+    overlay.wantsLayer = YES;
+    overlay.layer = layer;
+    overlay.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [view addSubview:overlay];
+    metal.layer = (void *)CFBridgingRetain(layer);
+    metal.overlay = (void *)CFBridgingRetain(overlay);
+    return 1;
+}
+
+int pink_metal_init(SDL_Window *window) {
+    if (metal.ready) return 1;
+    if (!window) return 0;
+    memset(&metal, 0, sizeof metal);
+    metal.window = window;
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (!device) {
+        fprintf(stdout, "Pink Pursuit: Metal device unavailable; keeping OpenGL presentation\n");
+        return 0;
+    }
+    metal.device = (void *)CFBridgingRetain(device);
+    metal.queue = (void *)CFBridgingRetain([device newCommandQueue]);
+    NSError *error = nil;
+    id<MTLLibrary> library = [device newLibraryWithSource:[NSString stringWithUTF8String:kPinkMetalShader]
+                                                 options:nil
+                                                   error:&error];
+    if (!library) {
+        fprintf(stdout, "Pink Pursuit: Metal shader compile failed: %s\n",
+                error.localizedDescription.UTF8String);
+        pink_metal_shutdown();
+        return 0;
+    }
+    metal.library = (void *)CFBridgingRetain(library);
+    metal.blit = (void *)CFBridgingRetain(make_pipeline(@"pink_blit"));
+    metal.motion = (void *)CFBridgingRetain(make_pipeline(@"pink_motion"));
+    metal.sample = (void *)CFBridgingRetain(make_pipeline(@"pink_sample"));
+    if (!metal.queue || !metal.blit || !metal.motion || !metal.sample || !attach_layer(window)) {
+        fprintf(stdout, "Pink Pursuit: Metal presenter setup failed; keeping OpenGL presentation\n");
+        pink_metal_shutdown();
+        return 0;
+    }
+    snprintf(metal.device_name, sizeof metal.device_name, "%s", device.name.UTF8String);
+    metal.ready = 1;
+    fprintf(stdout, "psxrecomp: presenter = metal (%s)\n", metal.device_name);
+    fflush(stdout);
+    return 1;
+}
+
+void pink_metal_shutdown(void) {
+    if (metal.overlay) {
+        NSView *overlay = (__bridge NSView *)metal.overlay;
+        [overlay removeFromSuperview];
+    }
+    release_obj(&metal.previous);
+    release_obj(&metal.current);
+    release_obj(&metal.flow);
+    release_obj(&metal.offscreen);
+    release_obj(&metal.blit);
+    release_obj(&metal.motion);
+    release_obj(&metal.sample);
+    release_obj(&metal.library);
+    release_obj(&metal.queue);
+    release_obj(&metal.device);
+    release_obj(&metal.layer);
+    release_obj(&metal.overlay);
+    free(metal.pixels);
+    memset(&metal, 0, sizeof metal);
+}
+
+int pink_metal_ready(void) { return metal.ready; }
+
+const char *pink_metal_device_name(void) {
+    return metal.ready ? metal.device_name : "";
+}
+
+static int ensure_targets(int width, int height) {
+    if (width < 1 || height < 1) return 0;
+    if (metal.current && metal.width == width && metal.height == height) return 1;
+    release_obj(&metal.previous);
+    release_obj(&metal.current);
+    release_obj(&metal.flow);
+    metal.previous = (void *)CFBridgingRetain(make_tex(MTLPixelFormatRGBA8Unorm, width, height, NO));
+    metal.current = (void *)CFBridgingRetain(make_tex(MTLPixelFormatRGBA8Unorm, width, height, NO));
+    metal.flow = (void *)CFBridgingRetain(make_tex(MTLPixelFormatRGBA16Float, 128, 90, YES));
+    metal.width = width;
+    metal.height = height;
+    metal.captured = 0;
+    size_t bytes = (size_t)width * (size_t)height * 4u;
+    uint8_t *pixels = (uint8_t *)realloc(metal.pixels, bytes);
+    if (!pixels) return 0;
+    metal.pixels = pixels;
+    return metal.previous && metal.current && metal.flow;
+}
+
+int pink_metal_prepare(int width, int height) {
+    return metal.ready && ensure_targets(width, height);
+}
+
+int pink_metal_capture(int width, int height) {
+    if (!metal.ready || !ensure_targets(width, height) || !metal.pixels || !metal.current) return 0;
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, metal.pixels);
+    id<MTLTexture> current = (__bridge id<MTLTexture>)metal.current;
+    MTLRegion region = MTLRegionMake2D(0, 0, (NSUInteger)width, (NSUInteger)height);
+    [current replaceRegion:region mipmapLevel:0 withBytes:metal.pixels bytesPerRow:(NSUInteger)width * 4u];
+    metal.captured = 1;
+    return 1;
+}
+
+static void encode_fullscreen(id<MTLRenderCommandEncoder> enc, id<MTLRenderPipelineState> pipeline) {
+    [enc setRenderPipelineState:pipeline];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+}
+
+static id<MTLTexture> ensure_offscreen(int width, int height) {
+    if (metal.offscreen && metal.drawable_w == width && metal.drawable_h == height)
+        return (__bridge id<MTLTexture>)metal.offscreen;
+    release_obj(&metal.offscreen);
+    metal.offscreen = (void *)CFBridgingRetain(make_tex(MTLPixelFormatBGRA8Unorm, width, height, YES));
+    metal.drawable_w = width;
+    metal.drawable_h = height;
+    return (__bridge id<MTLTexture>)metal.offscreen;
+}
+
+static void present_texture(id<MTLTexture> source, id<MTLRenderPipelineState> pipeline,
+                            void (^bind)(id<MTLRenderCommandEncoder>)) {
+    if (!metal.ready || !source) return;
+    int ww = metal.width, wh = metal.height;
+    SDL_GetWindowSizeInPixels(metal.window, &ww, &wh);
+    if (ww < 1) ww = metal.width;
+    if (wh < 1) wh = metal.height;
+    CAMetalLayer *layer = Layer();
+    layer.drawableSize = CGSizeMake(ww, wh);
+    id<CAMetalDrawable> drawable = [layer nextDrawable];
+    id<MTLTexture> target = drawable ? drawable.texture : ensure_offscreen(ww, wh);
+    if (!target) return;
+
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = target;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+    id<MTLCommandBuffer> cmd = [Queue() commandBuffer];
+    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
+    if (bind) bind(enc);
+    encode_fullscreen(enc, pipeline);
+    [enc endEncoding];
+    if (drawable) [cmd presentDrawable:drawable];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if (!metal.logged) {
+        metal.logged = 1;
+        fprintf(stdout, "psxrecomp: metal present %dx%d drawable=%s\n",
+                ww, wh, drawable ? "yes" : "offscreen");
+        fflush(stdout);
+    }
+}
+
+void pink_metal_estimate(void) {
+    if (!metal.ready || !metal.captured) return;
+    id<MTLTexture> flow = (__bridge id<MTLTexture>)metal.flow;
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = flow;
+    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> cmd = [Queue() commandBuffer];
+    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
+    [enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)metal.motion];
+    [enc setFragmentTexture:(__bridge id<MTLTexture>)metal.previous atIndex:0];
+    [enc setFragmentTexture:(__bridge id<MTLTexture>)metal.current atIndex:1];
+    float pixel[2] = {(float)metal.height / (240.f * (float)metal.width), 1.f / 240.f};
+    [enc setFragmentBytes:pixel length:sizeof pixel atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+}
+
+void pink_metal_draw_phase(float phase) {
+    present_texture((__bridge id<MTLTexture>)metal.current,
+                    (__bridge id<MTLRenderPipelineState>)metal.sample,
+                    ^(id<MTLRenderCommandEncoder> enc) {
+        [enc setFragmentTexture:(__bridge id<MTLTexture>)metal.previous atIndex:0];
+        [enc setFragmentTexture:(__bridge id<MTLTexture>)metal.current atIndex:1];
+        [enc setFragmentTexture:(__bridge id<MTLTexture>)metal.flow atIndex:2];
+        [enc setFragmentBytes:&phase length:sizeof phase atIndex:0];
+    });
+    metal.hold = 1;
+}
+
+void pink_metal_hold_interpolated(void) { metal.hold = 1; }
+
+void pink_metal_present_native(void) {
+    if (!metal.ready || !metal.captured) return;
+    present_texture((__bridge id<MTLTexture>)metal.current,
+                    (__bridge id<MTLRenderPipelineState>)metal.blit,
+                    ^(id<MTLRenderCommandEncoder> enc) {
+        [enc setFragmentTexture:(__bridge id<MTLTexture>)metal.current atIndex:0];
+    });
+}
+
+void pink_metal_store_previous(void) {
+    if (!metal.ready || !metal.captured) return;
+    id<MTLTexture> previous = (__bridge id<MTLTexture>)metal.previous;
+    id<MTLTexture> current = (__bridge id<MTLTexture>)metal.current;
+    id<MTLCommandBuffer> cmd = [Queue() commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+    [blit copyFromTexture:current toTexture:previous];
+    [blit endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+}
+
+int pink_metal_swap(SDL_Window *window) {
+    if (!window) return 0;
+    if (!metal.ready && !pink_metal_init(window)) return 0;
+    if (metal.hold) {
+        metal.hold = 0;
+        return 1;
+    }
+    int ww = 0, wh = 0;
+    SDL_GetWindowSizeInPixels(window, &ww, &wh);
+    GLint read_fbo = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fbo);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    int ok = pink_metal_capture(ww, wh);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read_fbo);
+    if (!ok) return 0;
+    pink_metal_present_native();
+    pink_metal_store_previous();
+    return 1;
+}

@@ -58,6 +58,7 @@ def prepare(cue: Path) -> None:
     from psxrecomp.tools.new_project_layout import probe_disc
 
     image = disc.inspect_disc(cue)
+    disc.inspect_tracks(cue)
     tracks, files = probe_disc.parse_cue(cue)
     identity = CONFIG["netplay"]
     if (len(tracks) != identity["required_tracks"]
@@ -105,7 +106,26 @@ def build(cue: Path, jobs: int) -> None:
                     "--no-pgo", "--exe-basename", GAME.stem,
                     "--cmake-extra=-DPSX_BUILD_MODE=release", "--cmake-extra=-DPSX_ENABLE_VULKAN=OFF"],
                    cwd=ROOT, env=env, check=True)
+    bundle_macos_runtime(GAME)
     print(f"Built {GAME.resolve(strict=True)}")
+
+
+def bundle_macos_runtime(game: Path) -> None:
+    """Keep Homebrew SDL3 next to the binary so play/launcher do not need DYLD_LIBRARY_PATH."""
+    if sys.platform != "darwin" or not game.is_file():
+        return
+    candidates = [
+        Path("/opt/homebrew/lib/libSDL3.0.dylib"),
+        Path("/opt/homebrew/lib/libSDL3.dylib"),
+        Path("/usr/local/lib/libSDL3.0.dylib"),
+        Path("/usr/local/lib/libSDL3.dylib"),
+    ]
+    for source in candidates:
+        if source.is_file():
+            target = game.parent / "libSDL3.0.dylib"
+            if not target.exists() or target.stat().st_size != source.stat().st_size:
+                target.write_bytes(source.read_bytes())
+            break
 
 
 def main() -> None:
