@@ -7,7 +7,7 @@ A native recompilation of **Pink Panther: Pinkadelic Pursuit** for Windows, Linu
 ## What you need
 
 - The **US PlayStation release, SLUS-01451**, in split-track format. Keep the CUE and all 23 BIN files together. Track 01 contains the game and tracks 02–23 contain the music. The game reads the disc during play.
-- Git, Python 3.11 or newer, Node.js and npm. The first build needs internet access to fetch tools and dependencies.
+- Git and Python 3.11 or newer. The first build needs internet access to fetch tools and dependencies.
 - On Windows and Linux, an OpenGL-capable graphics driver for enhanced rendering. On macOS the same OpenGL backend rasterizes the PlayStation GPU, then a Metal presenter shows the finished frames. The build uses OpenBIOS, so no retail BIOS dump is needed.
 
 The repository contains the build tools, game configuration and original enhancements. The disc, extracted files, translated game code and built executable stay on your machine.
@@ -34,7 +34,7 @@ If you use a project virtual environment, substitute `.\.venv\Scripts\python.exe
 
 ### Linux and macOS
 
-Install Clang, CMake, Ninja, pkg-config, zlib and the platform OpenGL development libraries. On macOS, install the Xcode command-line tools and use Homebrew for CMake, Ninja, pkg-config and SDL3. Metal, QuartzCore and Cocoa come from the macOS SDK. The [native build workflow](.github/workflows/platforms.yml) lists the Ubuntu packages. See the [pinned engine build guide](https://github.com/RetroPortingToolKit/psxrecomp/blob/229ab6d9ba693bf2f021b5cdce28e8b18abe57a7/docs/BUILDING.md) for other toolchains.
+On macOS, install the Xcode command-line tools. `python3 pursuit.py build --disc "/path/to/Pink Panther"` is enough: if CMake, Ninja, or Node.js is missing, the build downloads the pinned portable releases into `.work/toolchain/`, fetches static SDL3, and writes a single `build/release/PinkPursuit` binary. Metal, QuartzCore and Cocoa come from the macOS SDK. On Linux, install Clang and the platform OpenGL development libraries; CMake and Ninja are downloaded the same way when they are not already on `PATH`. The [native build workflow](.github/workflows/platforms.yml) lists the Ubuntu packages. See the [pinned engine build guide](https://github.com/RetroPortingToolKit/psxrecomp/blob/229ab6d9ba693bf2f021b5cdce28e8b18abe57a7/docs/BUILDING.md) for other toolchains.
 
 ```sh
 python3 pursuit.py build --disc "/path/to/Pink Panther"
@@ -105,4 +105,4 @@ python -m unittest discover -s tests -v
 python tests/smoke.py
 ```
 
-The unit tests can run without a disc. Set `PINK_PURSUIT_DISC` to include the disc-backed overlay check. On macOS they also compile a Metal offscreen blit and check that a GL-order framebuffer stays right-side-up. After a macOS build, `pursuit.py` copies SDL3 next to `PinkPursuit` and points the binary at `@executable_path/libSDL3.0.dylib`. The smoke test requires a completed build and the original disc. It runs a scripted opening sequence with isolated memory cards, then checks the runtime report and captured frames under `build/smoke/`. Capture mode disables threaded interpolation, so test high-refresh presentation separately during normal play.
+The unit tests can run without a disc. Set `PINK_PURSUIT_DISC` to include the disc-backed overlay check. On macOS they also compile a Metal offscreen blit and check that a GL-order framebuffer stays right-side-up. A macOS build links SDL3 statically, so `PinkPursuit` does not need a separate `libSDL3.0.dylib`. The smoke test requires a completed build and the original disc. It runs a scripted opening sequence with isolated memory cards, then checks the runtime report and captured frames under `build/smoke/`. Capture mode disables threaded interpolation, so test high-refresh presentation separately during normal play.

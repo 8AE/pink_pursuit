@@ -1,7 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
 project(PinkPursuit LANGUAGES C CXX)
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
 
 set(PSXRECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/psxrecomp" CACHE PATH "PSXRecomp source tree")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MacStandalone.cmake")
 include("${PSXRECOMP_ROOT}/cmake/PsxTitle.cmake")
 psxrecomp_add_title()
 

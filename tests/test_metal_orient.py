@@ -11,18 +11,46 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def sdl3_compile_flags() -> list[str]:
+    pkg = subprocess.run(
+        ["pkg-config", "--cflags", "--libs", "sdl3"],
+        capture_output=True, text=True,
+    )
+    if pkg.returncode == 0 and pkg.stdout.strip():
+        return pkg.stdout.split()
+    include_candidates = [
+        ROOT / "build" / "release" / "_deps" / "sdl3-src" / "include",
+        ROOT / "build" / "fixture" / "runtime" / "_deps" / "sdl3-src" / "include",
+        Path("/opt/homebrew/include"),
+        Path("/usr/local/include"),
+    ]
+    library_candidates = [
+        ROOT / "build" / "release" / "_deps" / "sdl3-build" / "libSDL3.a",
+        ROOT / "build" / "fixture" / "runtime" / "_deps" / "sdl3-build" / "libSDL3.a",
+        Path("/opt/homebrew/lib/libSDL3.dylib"),
+        Path("/usr/local/lib/libSDL3.dylib"),
+    ]
+    include = next((path for path in include_candidates if (path / "SDL3" / "SDL.h").is_file()), None)
+    library = next((path for path in library_candidates if path.is_file()), None)
+    if include is None or library is None:
+        raise unittest.SkipTest("SDL3 headers and library are required for the Metal orientation test")
+    flags = ["-I", str(include)]
+    if library.suffix == ".a":
+        flags.append(str(library))
+    else:
+        flags.extend(["-L", str(library.parent), "-lSDL3"])
+    return flags
+
+
 @unittest.skipUnless(sys.platform == "darwin", "Metal presenter is macOS-only")
 class MetalOrientationTests(unittest.TestCase):
     def test_gl_order_image_presents_right_side_up(self):
-        pkg = subprocess.run(
-            ["pkg-config", "--cflags", "--libs", "sdl3"],
-            check=True, capture_output=True, text=True,
-        )
+        flags = sdl3_compile_flags()
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder) / "metal_orient"
             command = [
                 "clang++", "-fobjc-arc", "-I", str(ROOT / "src"),
-                *pkg.stdout.split(),
+                *flags,
                 str(ROOT / "src" / "pink_metal.mm"),
                 str(ROOT / "tests" / "metal_orient.c"),
                 "-framework", "Metal", "-framework", "QuartzCore",

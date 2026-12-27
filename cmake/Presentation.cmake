@@ -53,6 +53,6 @@ if(APPLE)
     target_link_libraries(psx-runtime PRIVATE
         "-framework Metal" "-framework QuartzCore" "-framework Cocoa" "-framework Foundation" "-framework OpenGL")
     set_target_properties(psx-runtime PROPERTIES
-        BUILD_RPATH "@executable_path;@executable_path/../lib;/opt/homebrew/lib;/usr/local/lib"
-        INSTALL_RPATH "@executable_path;@executable_path/../lib")
+        BUILD_RPATH "@executable_path"
+        INSTALL_RPATH "@executable_path")
 endif()
