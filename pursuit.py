@@ -283,22 +283,30 @@ def ensure_archive_tool(kind: str) -> None:
     install_tool(binary, "ninja")
 
 
+def usable_tool(path: Path) -> bool:
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError:
+        return False
+    return resolved.is_file() and os.access(resolved, os.X_OK)
+
+
 def tool_available(name: str, path: str) -> bool:
-    local = TOOLCHAIN_BIN / name
-    if local.is_file() or local.is_symlink():
+    if usable_tool(TOOLCHAIN_BIN / name):
         return True
-    return shutil.which(name, path=path) is not None
+    found = shutil.which(name, path=path)
+    return bool(found) and usable_tool(Path(found))
 
 
-def ensure_host_tools(env: dict[str, str]) -> None:
-    """Use cmake/ninja from PATH, or fetch the pinned portable releases."""
+def ensure_host_tools(env: dict[str, str], need_build: bool = True) -> None:
+    """Use cmake/ninja/node from PATH, or fetch the pinned portable releases."""
     if os.name == "nt":
         return
     TOOLCHAIN_BIN.mkdir(parents=True, exist_ok=True)
     path = env.get("PATH", "")
-    if not tool_available("cmake", path):
+    if need_build and not tool_available("cmake", path):
         ensure_archive_tool("cmake")
-    if not tool_available("ninja", path):
+    if need_build and not tool_available("ninja", path):
         ensure_archive_tool("ninja")
     if not tool_available("node", path) or not tool_available("npm", path):
         ensure_archive_tool("node")
@@ -347,7 +355,7 @@ def main() -> None:
             if args.jobs < 1:
                 parser.error("--jobs must be positive")
             env = os.environ.copy()
-            ensure_host_tools(env)
+            ensure_host_tools(env, need_build=args.command == "build")
             prepare(cue)
             if args.command == "build":
                 build(cue, args.jobs)

@@ -60,9 +60,24 @@ class ToolchainBootstrapTests(unittest.TestCase):
         env = {"PATH": os.environ.get("PATH", "")}
         with patch("pursuit.ensure_archive_tool") as download:
             pursuit.ensure_host_tools(env)
-            if os.name != "nt" and pursuit.shutil.which("cmake") and pursuit.shutil.which("ninja"):
+            if (os.name != "nt" and pursuit.shutil.which("cmake") and pursuit.shutil.which("ninja")
+                    and pursuit.shutil.which("node") and pursuit.shutil.which("npm")):
                 download.assert_not_called()
         self.assertTrue(env["PATH"])
+
+    def test_dangling_local_symlink_is_not_available(self):
+        with tempfile.TemporaryDirectory() as folder:
+            missing = Path(folder) / "missing-cmake"
+            link = Path(folder) / "cmake"
+            link.symlink_to(missing)
+            self.assertFalse(pursuit.usable_tool(link))
+
+    def test_check_skips_cmake_and_ninja_downloads(self):
+        env = {"PATH": os.environ.get("PATH", "")}
+        with patch("pursuit.tool_available", side_effect=lambda name, path: name in {"node", "npm"}):
+            with patch("pursuit.ensure_archive_tool") as download:
+                pursuit.ensure_host_tools(env, need_build=False)
+                download.assert_not_called()
 
     def test_sha256_file_matches_hashlib(self):
         with tempfile.TemporaryDirectory() as folder:

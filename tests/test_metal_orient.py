@@ -11,12 +11,29 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+MACOS_SDL3_FRAMEWORKS = [
+    "-framework", "Metal", "-framework", "QuartzCore",
+    "-framework", "Cocoa", "-framework", "Foundation",
+    "-framework", "OpenGL", "-framework", "IOKit",
+    "-framework", "ForceFeedback", "-framework", "Carbon",
+    "-framework", "CoreAudio", "-framework", "AudioToolbox",
+    "-framework", "AVFoundation", "-framework", "GameController",
+    "-framework", "CoreHaptics", "-framework", "CoreVideo",
+    "-framework", "CoreMedia", "-framework", "CoreGraphics",
+    "-framework", "AppKit", "-framework", "CoreServices",
+    "-framework", "UniformTypeIdentifiers",
+]
+
+
 def sdl3_compile_flags() -> list[str]:
-    pkg = subprocess.run(
-        ["pkg-config", "--cflags", "--libs", "sdl3"],
-        capture_output=True, text=True,
-    )
-    if pkg.returncode == 0 and pkg.stdout.strip():
+    try:
+        pkg = subprocess.run(
+            ["pkg-config", "--cflags", "--libs", "sdl3"],
+            capture_output=True, text=True,
+        )
+    except FileNotFoundError:
+        pkg = None
+    if pkg is not None and pkg.returncode == 0 and pkg.stdout.strip():
         return pkg.stdout.split()
     include_candidates = [
         ROOT / "build" / "release" / "_deps" / "sdl3-src" / "include",
@@ -37,6 +54,7 @@ def sdl3_compile_flags() -> list[str]:
     flags = ["-I", str(include)]
     if library.suffix == ".a":
         flags.append(str(library))
+        flags.extend(MACOS_SDL3_FRAMEWORKS)
     else:
         flags.extend(["-L", str(library.parent), "-lSDL3"])
     return flags
