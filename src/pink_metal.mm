@@ -418,29 +418,13 @@ void pink_metal_draw_phase(float phase) {
     metal.hold = 1;
 }
 
-void pink_metal_hold_interpolated(void) { metal.hold = 1; }
-
-void pink_metal_present_native(void) {
+static void pink_metal_present_native(void) {
     if (!metal.ready || !metal.captured) return;
     present_texture((__bridge id<MTLTexture>)metal.current,
                     (__bridge id<MTLRenderPipelineState>)metal.blit,
                     ^(id<MTLRenderCommandEncoder> enc) {
         [enc setFragmentTexture:(__bridge id<MTLTexture>)metal.current atIndex:0];
     });
-}
-
-void pink_metal_store_previous(void) {
-    if (!metal.ready || !metal.captured) return;
-    @autoreleasepool {
-        id<MTLTexture> previous = (__bridge id<MTLTexture>)metal.previous;
-        id<MTLTexture> current = (__bridge id<MTLTexture>)metal.current;
-        id<MTLCommandBuffer> cmd = [Queue() commandBuffer];
-        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-        [blit copyFromTexture:current toTexture:previous];
-        [blit endEncoding];
-        [cmd commit];
-        [cmd waitUntilCompleted];
-    }
 }
 
 int pink_metal_orientation_self_test(void) {
@@ -555,21 +539,27 @@ int pink_metal_orientation_self_test(void) {
 }
 
 int pink_metal_swap(SDL_Window *window) {
-    if (!window) return 0;
-    if (!metal.ready && !pink_metal_init(window)) return 0;
+    if (!window || !metal.ready) return 0;
     if (metal.hold) {
         metal.hold = 0;
         return 1;
     }
-    int ww = 0, wh = 0;
-    SDL_GetWindowSizeInPixels(window, &ww, &wh);
-    GLint read_fbo = 0;
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fbo);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-    int ok = pink_metal_capture(ww, wh);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read_fbo);
-    if (!ok) return 0;
+    if (!metal.captured) {
+        int ww = 0, wh = 0;
+        SDL_GetWindowSizeInPixels(window, &ww, &wh);
+        GLint read_fbo = 0;
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fbo);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        int ok = pink_metal_capture(ww, wh);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read_fbo);
+        if (!ok) return 0;
+    }
     pink_metal_present_native();
-    pink_metal_store_previous();
+    /* present_texture waits for completion. Rotate the two identical textures
+     * instead of submitting another GPU copy and waiting for it. */
+    void *old = metal.previous;
+    metal.previous = metal.current;
+    metal.current = old;
+    metal.captured = 0;
     return 1;
 }

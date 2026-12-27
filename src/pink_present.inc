@@ -134,9 +134,6 @@ static void pink_stats(void) {
 
 static void pink_shutdown(void) {
     pink_stats();
-#ifdef PINK_HAS_METAL
-    pink_metal_shutdown();
-#endif
     pink_release_images();
     if (pink.vao) p_glDeleteVertexArrays(1, &pink.vao);
     if (p_glDeleteProgram && pink.estimate) p_glDeleteProgram(pink.estimate);
@@ -145,7 +142,7 @@ static void pink_shutdown(void) {
 
 static int pink_init(int w, int h) {
 #ifdef PINK_HAS_METAL
-    if (pink_metal_ready() || pink_metal_init(s_win)) {
+    if (pink_metal_ready()) {
         if (!pink_metal_prepare(w, h)) return 0;
         pink.width = w;
         pink.height = h;
@@ -239,12 +236,13 @@ static void pink_present(int slot, int w, int h) {
     pink.native++;
     if (pink.stats && (pink.native == 2 || pink.native % 60 == 0)) pink_stats();
 #ifdef PINK_HAS_METAL
-    if (!pink_metal_ready()) pink_metal_init(s_win);
     if (pink_metal_ready()) {
-        p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, 0);
-        pink_metal_capture(w, h);
-        if (s_ptp_fbo[slot])
-            p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, s_ptp_fbo[slot]);
+        /* The slot is still bound for reading. Capture it before any swaps,
+         * at its own size even if the window was resized meanwhile. */
+        if (!pink_metal_capture(s_pts_w[slot], s_pts_h[slot])) {
+            pink.last = 0;
+            return;
+        }
     }
 #endif
     if (!pink.fps || pink.failed || w != s_pts_w[slot] || h != s_pts_h[slot] ||
@@ -274,15 +272,18 @@ static void pink_present(int slot, int w, int h) {
             const uint64_t target = step ? pink.next : tick;
             float alpha = 1.f - (float)(end - target) / (float)period;
 #ifdef PINK_HAS_METAL
-            if (pink_metal_ready()) pink_metal_draw_phase(alpha);
+            if (pink_metal_ready()) {
+                if (step) psx_host_wait_until(target, pink.frequency, period);
+                pink_metal_draw_phase(alpha);
+            }
             else
 #endif
             {
             pink_draw_fitted(w, h);
             p_glUniform1f(pink.phase, alpha);
             glDrawArrays(GL_TRIANGLES, 0, 3);
-            }
             if (step) psx_host_wait_until(target, pink.frequency, period);
+            }
             gl_window_swap();
             if (!step) glFinish();  /* bound the GPU queue in unlocked mode */
             pink.extra++;
@@ -324,7 +325,7 @@ static void pink_present(int slot, int w, int h) {
     /* The read framebuffer still holds the unmodified PSXRecomp slot. */
 #ifdef PINK_HAS_METAL
     if (pink_metal_ready()) {
-        pink_metal_store_previous();
+        /* The final swap presents this slot and advances Metal history. */
         pink.last = now;
         return;
     }

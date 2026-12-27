@@ -69,7 +69,16 @@ class ToolchainBootstrapTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             missing = Path(folder) / "missing-cmake"
             link = Path(folder) / "cmake"
-            link.symlink_to(missing)
+            try:
+                link.symlink_to(missing)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 1314:
+                    raise
+                # Windows without Developer Mode cannot create the link.
+                # Exercise the same strict resolution failure without elevation.
+                with patch.object(Path, "resolve", side_effect=FileNotFoundError):
+                    self.assertFalse(pursuit.usable_tool(link))
+                return
             self.assertFalse(pursuit.usable_tool(link))
 
     def test_check_skips_cmake_and_ninja_downloads(self):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import tomllib
@@ -28,7 +29,7 @@ def _cli() -> tuple[Path, Path]:
         ROOT / ".work" / "toolchain" / "bin" / "node",
         *sorted((ROOT / ".work" / "toolchain" / "node").glob("*/bin/node")),
     ]
-    local_node = next((path for path in local_nodes if path.is_file() or path.is_symlink()), None)
+    local_node = next((path for path in local_nodes if path.is_file() and os.access(path, os.X_OK)), None)
     node = str(local_node) if local_node else shutil.which("node")
     if not node:
         raise RuntimeError("Install Node.js with npm to run REA")
@@ -59,7 +60,7 @@ def _cli() -> tuple[Path, Path]:
             ROOT / ".work" / "toolchain" / "bin" / "npm",
             *sorted((ROOT / ".work" / "toolchain" / "node").glob("*/bin/npm")),
         ]
-        local_npm = next((path for path in local_npms if path.is_file() or path.is_symlink()), None)
+        local_npm = next((path for path in local_npms if path.is_file() and os.access(path, os.X_OK)), None)
         npm = str(local_npm) if local_npm else shutil.which(
             "npm.cmd" if target.startswith("win32-") else "npm"
         )

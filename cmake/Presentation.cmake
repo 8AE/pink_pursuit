@@ -21,6 +21,11 @@ insert_before("    for (int i = 0; i < PT_MAX_SLOTS; i++) {\n        if (s_ptp_f
               "    pink_shutdown();")
 insert_before("#ifdef GL_PRESENT_THREAD_TEST_HOOK" "    pink_present(slot, ww, wh);")
 if(APPLE)
+    # Own the Cocoa overlay on the window thread for the GL context's
+    # lifetime. A worker must never wait on the main queue during a join.
+    insert_before("int gl_renderer_init_context(SDL_Window *win)" "#include \"pink_metal.h\"")
+    insert_before("    return 1;\n}\n\n/* Set the GL swap interval" "    pink_metal_init(win);")
+    insert_before("    presentation_gpu_shutdown();" "    pink_metal_shutdown();")
     insert_before("    const Uint64 swap_t0 = SDL_GetPerformanceCounter();"
                   "#ifdef PINK_HAS_METAL\n    pink_metal_swap(s_win);\n#endif")
 endif()
@@ -37,7 +42,7 @@ set_source_files_properties("${local_renderer}" PROPERTIES
     C_STANDARD 11 INCLUDE_DIRECTORIES "${renderer_dir};${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 # Apple hosts present through Metal. GPU rasterization stays on the pinned
-# OpenGL backend; only the title's presentation thread talks to CAMetalLayer.
+# OpenGL backend. Direct and threaded swaps share one CAMetalLayer.
 if(APPLE)
     enable_language(OBJCXX)
     set(metal_presenter "${CMAKE_CURRENT_SOURCE_DIR}/src/pink_metal.mm")
