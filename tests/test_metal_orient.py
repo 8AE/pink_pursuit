@@ -70,6 +70,7 @@ class MetalOrientationTests(unittest.TestCase):
                 "clang++", "-fobjc-arc", "-I", str(ROOT / "src"),
                 *flags,
                 str(ROOT / "src" / "pink_metal.mm"),
+                str(ROOT / "src" / "pink_aspect.c"),
                 str(ROOT / "tests" / "metal_orient.c"),
                 "-framework", "Metal", "-framework", "QuartzCore",
                 "-framework", "Cocoa", "-framework", "Foundation",
