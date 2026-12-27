@@ -33,6 +33,9 @@ void pink_metal_hold_interpolated(void);
  * Metal path handled the frame so the caller can skip a second present. */
 int pink_metal_swap(struct SDL_Window *window);
 
+/* Offscreen check: a GL-order image (row 0 = bottom) must present right-side-up. */
+int pink_metal_orientation_self_test(void);
+
 #ifdef __cplusplus
 }
 #endif

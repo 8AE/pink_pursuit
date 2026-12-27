@@ -11,6 +11,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <OpenGL/gl3.h>
 #import <SDL3/SDL.h>
+#import <dispatch/dispatch.h>
 
 #include "pink_metal.h"
 
@@ -38,8 +39,7 @@ vertex VSOut pink_vs(uint vid [[vertex_id]]) {
 fragment float4 pink_blit(VSOut in [[stage_in]],
                           texture2d<float> image [[texture(0)]]) {
     constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
-    float2 uv = float2(in.uv.x, 1.0 - in.uv.y);
-    return float4(image.sample(s, uv).rgb, 1.0);
+    return float4(image.sample(s, in.uv).rgb, 1.0);
 }
 
 fragment float4 pink_motion(VSOut in [[stage_in]],
@@ -47,7 +47,7 @@ fragment float4 pink_motion(VSOut in [[stage_in]],
                             texture2d<float> newer [[texture(1)]],
                             constant float2 &pixel [[buffer(0)]]) {
     constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
-    float2 uv = float2(in.uv.x, 1.0 - in.uv.y);
+    float2 uv = in.uv;
     auto cost = [&](float2 delta) {
         float2 offset = delta * pixel * 0.5;
         float error = 0.0;
@@ -85,7 +85,7 @@ fragment float4 pink_sample(VSOut in [[stage_in]],
                             texture2d<float> flow [[texture(2)]],
                             constant float &phase [[buffer(0)]]) {
     constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
-    float2 uv = float2(in.uv.x, 1.0 - in.uv.y);
+    float2 uv = in.uv;
     float3 a = older.sample(s, uv).rgb;
     float3 b = newer.sample(s, uv).rgb;
     float3 motion = flow.sample(s, uv).xyz;
@@ -143,81 +143,115 @@ static id<MTLTexture> make_tex(MTLPixelFormat format, int w, int h, BOOL render)
     return [Device() newTextureWithDescriptor:desc];
 }
 
-static id<MTLRenderPipelineState> make_pipeline(NSString *fragment) {
+static void log_nserror(const char *what, NSError *error) {
+    const char *detail = error ? error.localizedDescription.UTF8String : NULL;
+    fprintf(stdout, "Pink Pursuit: %s: %s\n", what, detail ? detail : "unknown error");
+}
+
+static id<MTLRenderPipelineState> make_pipeline_for(id<MTLDevice> device, id<MTLLibrary> library,
+                                                    NSString *fragment) {
     NSError *error = nil;
-    id<MTLFunction> vs = [(__bridge id<MTLLibrary>)metal.library newFunctionWithName:@"pink_vs"];
-    id<MTLFunction> fs = [(__bridge id<MTLLibrary>)metal.library newFunctionWithName:fragment];
-    if (!vs || !fs) return nil;
+    id<MTLFunction> vs = [library newFunctionWithName:@"pink_vs"];
+    id<MTLFunction> fs = [library newFunctionWithName:fragment];
+    if (!vs || !fs) {
+        fprintf(stdout, "Pink Pursuit: Metal pipeline %s is missing a shader function\n",
+                fragment.UTF8String);
+        return nil;
+    }
     MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
     desc.vertexFunction = vs;
     desc.fragmentFunction = fs;
     desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-    return [Device() newRenderPipelineStateWithDescriptor:desc error:&error];
+    id<MTLRenderPipelineState> pipeline = [device newRenderPipelineStateWithDescriptor:desc error:&error];
+    if (!pipeline) {
+        char what[96];
+        snprintf(what, sizeof what, "Metal pipeline %s failed", fragment.UTF8String);
+        log_nserror(what, error);
+    }
+    return pipeline;
+}
+
+static id<MTLRenderPipelineState> make_pipeline(NSString *fragment) {
+    return make_pipeline_for(Device(), (__bridge id<MTLLibrary>)metal.library, fragment);
+}
+
+static void on_main(void (^block)(void)) {
+    if ([NSThread isMainThread]) block();
+    else dispatch_sync(dispatch_get_main_queue(), block);
 }
 
 static int attach_layer(SDL_Window *window) {
-    NSWindow *nswindow = (__bridge NSWindow *)SDL_GetPointerProperty(
-        SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
-    if (!nswindow) return 0;
-    NSView *view = nswindow.contentView;
-    if (!view) return 0;
-    CAMetalLayer *layer = [CAMetalLayer layer];
-    layer.device = Device();
-    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    layer.framebufferOnly = NO;
-    layer.opaque = YES;
-    NSView *overlay = [[NSView alloc] initWithFrame:view.bounds];
-    overlay.wantsLayer = YES;
-    overlay.layer = layer;
-    overlay.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    [view addSubview:overlay];
-    metal.layer = (void *)CFBridgingRetain(layer);
-    metal.overlay = (void *)CFBridgingRetain(overlay);
-    return 1;
+    __block int attached = 0;
+    on_main(^{
+        @autoreleasepool {
+            NSWindow *nswindow = (__bridge NSWindow *)SDL_GetPointerProperty(
+                SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+            if (!nswindow) return;
+            NSView *view = nswindow.contentView;
+            if (!view) return;
+            CAMetalLayer *layer = [CAMetalLayer layer];
+            layer.device = Device();
+            layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            layer.framebufferOnly = NO;
+            layer.opaque = YES;
+            NSView *overlay = [[NSView alloc] initWithFrame:view.bounds];
+            overlay.wantsLayer = YES;
+            overlay.layer = layer;
+            overlay.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            [view addSubview:overlay];
+            metal.layer = (void *)CFBridgingRetain(layer);
+            metal.overlay = (void *)CFBridgingRetain(overlay);
+            attached = 1;
+        }
+    });
+    return attached;
 }
 
 int pink_metal_init(SDL_Window *window) {
     if (metal.ready) return 1;
     if (!window) return 0;
-    memset(&metal, 0, sizeof metal);
-    metal.window = window;
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    if (!device) {
-        fprintf(stdout, "Pink Pursuit: Metal device unavailable; keeping OpenGL presentation\n");
-        return 0;
+    @autoreleasepool {
+        memset(&metal, 0, sizeof metal);
+        metal.window = window;
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        if (!device) {
+            fprintf(stdout, "Pink Pursuit: Metal device unavailable; keeping OpenGL presentation\n");
+            return 0;
+        }
+        metal.device = (void *)CFBridgingRetain(device);
+        metal.queue = (void *)CFBridgingRetain([device newCommandQueue]);
+        NSError *error = nil;
+        id<MTLLibrary> library = [device newLibraryWithSource:[NSString stringWithUTF8String:kPinkMetalShader]
+                                                     options:nil
+                                                       error:&error];
+        if (!library) {
+            log_nserror("Metal shader compile failed", error);
+            pink_metal_shutdown();
+            return 0;
+        }
+        metal.library = (void *)CFBridgingRetain(library);
+        metal.blit = (void *)CFBridgingRetain(make_pipeline(@"pink_blit"));
+        metal.motion = (void *)CFBridgingRetain(make_pipeline(@"pink_motion"));
+        metal.sample = (void *)CFBridgingRetain(make_pipeline(@"pink_sample"));
+        if (!metal.queue || !metal.blit || !metal.motion || !metal.sample || !attach_layer(window)) {
+            fprintf(stdout, "Pink Pursuit: Metal presenter setup failed; keeping OpenGL presentation\n");
+            pink_metal_shutdown();
+            return 0;
+        }
+        snprintf(metal.device_name, sizeof metal.device_name, "%s", device.name.UTF8String);
+        metal.ready = 1;
+        fprintf(stdout, "psxrecomp: presenter = metal (%s)\n", metal.device_name);
+        fflush(stdout);
+        return 1;
     }
-    metal.device = (void *)CFBridgingRetain(device);
-    metal.queue = (void *)CFBridgingRetain([device newCommandQueue]);
-    NSError *error = nil;
-    id<MTLLibrary> library = [device newLibraryWithSource:[NSString stringWithUTF8String:kPinkMetalShader]
-                                                 options:nil
-                                                   error:&error];
-    if (!library) {
-        fprintf(stdout, "Pink Pursuit: Metal shader compile failed: %s\n",
-                error.localizedDescription.UTF8String);
-        pink_metal_shutdown();
-        return 0;
-    }
-    metal.library = (void *)CFBridgingRetain(library);
-    metal.blit = (void *)CFBridgingRetain(make_pipeline(@"pink_blit"));
-    metal.motion = (void *)CFBridgingRetain(make_pipeline(@"pink_motion"));
-    metal.sample = (void *)CFBridgingRetain(make_pipeline(@"pink_sample"));
-    if (!metal.queue || !metal.blit || !metal.motion || !metal.sample || !attach_layer(window)) {
-        fprintf(stdout, "Pink Pursuit: Metal presenter setup failed; keeping OpenGL presentation\n");
-        pink_metal_shutdown();
-        return 0;
-    }
-    snprintf(metal.device_name, sizeof metal.device_name, "%s", device.name.UTF8String);
-    metal.ready = 1;
-    fprintf(stdout, "psxrecomp: presenter = metal (%s)\n", metal.device_name);
-    fflush(stdout);
-    return 1;
 }
 
 void pink_metal_shutdown(void) {
     if (metal.overlay) {
-        NSView *overlay = (__bridge NSView *)metal.overlay;
-        [overlay removeFromSuperview];
+        on_main(^{
+            NSView *overlay = (__bridge NSView *)metal.overlay;
+            [overlay removeFromSuperview];
+        });
     }
     release_obj(&metal.previous);
     release_obj(&metal.current);
@@ -293,55 +327,59 @@ static id<MTLTexture> ensure_offscreen(int width, int height) {
 static void present_texture(id<MTLTexture> source, id<MTLRenderPipelineState> pipeline,
                             void (^bind)(id<MTLRenderCommandEncoder>)) {
     if (!metal.ready || !source) return;
-    int ww = metal.width, wh = metal.height;
-    SDL_GetWindowSizeInPixels(metal.window, &ww, &wh);
-    if (ww < 1) ww = metal.width;
-    if (wh < 1) wh = metal.height;
-    CAMetalLayer *layer = Layer();
-    layer.drawableSize = CGSizeMake(ww, wh);
-    id<CAMetalDrawable> drawable = [layer nextDrawable];
-    id<MTLTexture> target = drawable ? drawable.texture : ensure_offscreen(ww, wh);
-    if (!target) return;
+    @autoreleasepool {
+        int ww = metal.width, wh = metal.height;
+        SDL_GetWindowSizeInPixels(metal.window, &ww, &wh);
+        if (ww < 1) ww = metal.width;
+        if (wh < 1) wh = metal.height;
+        CAMetalLayer *layer = Layer();
+        layer.drawableSize = CGSizeMake(ww, wh);
+        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        id<MTLTexture> target = drawable ? drawable.texture : ensure_offscreen(ww, wh);
+        if (!target) return;
 
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.colorAttachments[0].texture = target;
-    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
-    id<MTLCommandBuffer> cmd = [Queue() commandBuffer];
-    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
-    if (bind) bind(enc);
-    encode_fullscreen(enc, pipeline);
-    [enc endEncoding];
-    if (drawable) [cmd presentDrawable:drawable];
-    [cmd commit];
-    [cmd waitUntilCompleted];
-    if (!metal.logged) {
-        metal.logged = 1;
-        fprintf(stdout, "psxrecomp: metal present %dx%d drawable=%s\n",
-                ww, wh, drawable ? "yes" : "offscreen");
-        fflush(stdout);
+        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = target;
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+        id<MTLCommandBuffer> cmd = [Queue() commandBuffer];
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
+        if (bind) bind(enc);
+        encode_fullscreen(enc, pipeline);
+        [enc endEncoding];
+        if (drawable) [cmd presentDrawable:drawable];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (!metal.logged) {
+            metal.logged = 1;
+            fprintf(stdout, "psxrecomp: metal present %dx%d drawable=%s\n",
+                    ww, wh, drawable ? "yes" : "offscreen");
+            fflush(stdout);
+        }
     }
 }
 
 void pink_metal_estimate(void) {
     if (!metal.ready || !metal.captured) return;
-    id<MTLTexture> flow = (__bridge id<MTLTexture>)metal.flow;
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.colorAttachments[0].texture = flow;
-    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    id<MTLCommandBuffer> cmd = [Queue() commandBuffer];
-    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
-    [enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)metal.motion];
-    [enc setFragmentTexture:(__bridge id<MTLTexture>)metal.previous atIndex:0];
-    [enc setFragmentTexture:(__bridge id<MTLTexture>)metal.current atIndex:1];
-    float pixel[2] = {(float)metal.height / (240.f * (float)metal.width), 1.f / 240.f};
-    [enc setFragmentBytes:pixel length:sizeof pixel atIndex:0];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [enc endEncoding];
-    [cmd commit];
-    [cmd waitUntilCompleted];
+    @autoreleasepool {
+        id<MTLTexture> flow = (__bridge id<MTLTexture>)metal.flow;
+        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = flow;
+        pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLCommandBuffer> cmd = [Queue() commandBuffer];
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
+        [enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)metal.motion];
+        [enc setFragmentTexture:(__bridge id<MTLTexture>)metal.previous atIndex:0];
+        [enc setFragmentTexture:(__bridge id<MTLTexture>)metal.current atIndex:1];
+        float pixel[2] = {(float)metal.height / (240.f * (float)metal.width), 1.f / 240.f};
+        [enc setFragmentBytes:pixel length:sizeof pixel atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+    }
 }
 
 void pink_metal_draw_phase(float phase) {
@@ -369,14 +407,96 @@ void pink_metal_present_native(void) {
 
 void pink_metal_store_previous(void) {
     if (!metal.ready || !metal.captured) return;
-    id<MTLTexture> previous = (__bridge id<MTLTexture>)metal.previous;
-    id<MTLTexture> current = (__bridge id<MTLTexture>)metal.current;
-    id<MTLCommandBuffer> cmd = [Queue() commandBuffer];
-    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-    [blit copyFromTexture:current toTexture:previous];
-    [blit endEncoding];
-    [cmd commit];
-    [cmd waitUntilCompleted];
+    @autoreleasepool {
+        id<MTLTexture> previous = (__bridge id<MTLTexture>)metal.previous;
+        id<MTLTexture> current = (__bridge id<MTLTexture>)metal.current;
+        id<MTLCommandBuffer> cmd = [Queue() commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+        [blit copyFromTexture:current toTexture:previous];
+        [blit endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+    }
+}
+
+int pink_metal_orientation_self_test(void) {
+    @autoreleasepool {
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        if (!device) return 0;
+        NSError *error = nil;
+        id<MTLLibrary> library = [device newLibraryWithSource:[NSString stringWithUTF8String:kPinkMetalShader]
+                                                     options:nil
+                                                       error:&error];
+        if (!library) {
+            log_nserror("Metal shader compile failed", error);
+            return 0;
+        }
+        id<MTLRenderPipelineState> blit = make_pipeline_for(device, library, @"pink_blit");
+        id<MTLCommandQueue> queue = [device newCommandQueue];
+        if (!blit || !queue) return 0;
+
+        const int width = 8, height = 8;
+        uint8_t gl_rgba[8 * 8 * 4];
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                uint8_t *pixel = gl_rgba + ((y * width) + x) * 4;
+                /* glReadPixels stores row 0 as the bottom of the image. */
+                int top = y >= height / 2;
+                pixel[0] = top ? 255 : 0;
+                pixel[1] = 0;
+                pixel[2] = top ? 0 : 255;
+                pixel[3] = 255;
+            }
+        }
+
+        MTLTextureDescriptor *src_desc =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                               width:(NSUInteger)width
+                                                              height:(NSUInteger)height
+                                                           mipmapped:NO];
+        src_desc.usage = MTLTextureUsageShaderRead;
+        src_desc.storageMode = MTLStorageModeShared;
+        id<MTLTexture> image = [device newTextureWithDescriptor:src_desc];
+        MTLTextureDescriptor *dst_desc =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                               width:(NSUInteger)width
+                                                              height:(NSUInteger)height
+                                                           mipmapped:NO];
+        dst_desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        dst_desc.storageMode = MTLStorageModeShared;
+        id<MTLTexture> target = [device newTextureWithDescriptor:dst_desc];
+        if (!image || !target) return 0;
+        [image replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)width, (NSUInteger)height)
+                 mipmapLevel:0
+                   withBytes:gl_rgba
+                 bytesPerRow:(NSUInteger)width * 4u];
+
+        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = target;
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+        id<MTLCommandBuffer> cmd = [queue commandBuffer];
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
+        [enc setRenderPipelineState:blit];
+        [enc setFragmentTexture:image atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+
+        uint8_t presented[8 * 8 * 4];
+        [target getBytes:presented
+             bytesPerRow:(NSUInteger)width * 4u
+              fromRegion:MTLRegionMake2D(0, 0, (NSUInteger)width, (NSUInteger)height)
+             mipmapLevel:0];
+        /* Metal readback row 0 is the top of the presented image. */
+        const uint8_t *top = presented + ((1 * width) + 4) * 4;
+        const uint8_t *bottom = presented + (((height - 2) * width) + 4) * 4;
+        int top_is_red = top[2] > 200 && top[0] < 40;
+        int bottom_is_blue = bottom[0] > 200 && bottom[2] < 40;
+        return top_is_red && bottom_is_blue;
+    }
 }
 
 int pink_metal_swap(SDL_Window *window) {

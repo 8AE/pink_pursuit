@@ -105,4 +105,4 @@ python -m unittest discover -s tests -v
 python tests/smoke.py
 ```
 
-The unit tests can run without a disc. Set `PINK_PURSUIT_DISC` to include the disc-backed overlay check. The smoke test requires a completed build and the original disc. It runs a scripted opening sequence with isolated memory cards, then checks the runtime report and captured frames under `build/smoke/`. Capture mode disables threaded interpolation, so test high-refresh presentation separately during normal play.
+The unit tests can run without a disc. Set `PINK_PURSUIT_DISC` to include the disc-backed overlay check. On macOS they also compile a Metal offscreen blit and check that a GL-order framebuffer stays right-side-up. After a macOS build, `pursuit.py` copies SDL3 next to `PinkPursuit` and points the binary at `@executable_path/libSDL3.0.dylib`. The smoke test requires a completed build and the original disc. It runs a scripted opening sequence with isolated memory cards, then checks the runtime report and captured frames under `build/smoke/`. Capture mode disables threaded interpolation, so test high-refresh presentation separately during normal play.

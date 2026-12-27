@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -110,6 +111,16 @@ def build(cue: Path, jobs: int) -> None:
     print(f"Built {GAME.resolve(strict=True)}")
 
 
+def sdl3_load_paths(game: Path) -> list[str]:
+    listing = subprocess.check_output(["otool", "-L", str(game)], text=True)
+    paths = []
+    for line in listing.splitlines()[1:]:
+        loaded = line.strip().split(" ", 1)[0]
+        if "libSDL3" in loaded:
+            paths.append(loaded)
+    return paths
+
+
 def bundle_macos_runtime(game: Path) -> None:
     """Keep Homebrew SDL3 next to the binary so play/launcher do not need DYLD_LIBRARY_PATH."""
     if sys.platform != "darwin" or not game.is_file():
@@ -120,12 +131,21 @@ def bundle_macos_runtime(game: Path) -> None:
         Path("/usr/local/lib/libSDL3.0.dylib"),
         Path("/usr/local/lib/libSDL3.dylib"),
     ]
-    for source in candidates:
-        if source.is_file():
-            target = game.parent / "libSDL3.0.dylib"
-            if not target.exists() or target.stat().st_size != source.stat().st_size:
-                target.write_bytes(source.read_bytes())
-            break
+    source = next((path for path in candidates if path.is_file()), None)
+    if source is None:
+        return
+    shutil.copy2(source, game.parent / "libSDL3.0.dylib")
+    rewritten = False
+    for loaded in sdl3_load_paths(game):
+        if loaded != "@executable_path/libSDL3.0.dylib":
+            subprocess.run(
+                ["install_name_tool", "-change", loaded,
+                 "@executable_path/libSDL3.0.dylib", str(game)],
+                check=True,
+            )
+            rewritten = True
+    if rewritten:
+        subprocess.run(["codesign", "--force", "--sign", "-", str(game)], check=True)
 
 
 def main() -> None:
