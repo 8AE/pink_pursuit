@@ -71,7 +71,7 @@ The default **6× internal resolution** targets 1440 lines for 240-line content.
 
 ## Aspect ratio
 
-The game starts in the original **4:3** view. **16:9 widescreen** expands the horizontal field of view by widening the 3D projection and draw bounds. The HUD stays grouped. Dialogue bars extend across the picture while the portrait and text keep their original positions. The wider camera can reveal missing scenery at the edges of some scenes.
+The game starts in the original **4:3** view. **16:9 widescreen** expands the horizontal field of view. The game checks whether polygons are visible before drawing them. The [widescreen configuration](game.toml) extends those checks to both sides of the wider picture, so buildings and ground stay visible while the camera scrolls. The HUD stays grouped. Dialogue bars extend across the picture while the portrait and text keep their original positions. Testing covers the snowy opening and market. Later levels may still show pop-in.
 
 | Mode | Window | What you see |
 | --- | --- | --- |
@@ -131,11 +131,14 @@ Both `play` and `launcher` accept `--fps` and `--resolution`. These options over
 python -m unittest discover -s tests -v
 python tests/smoke.py --aspect 4:3
 python tests/smoke.py --aspect 16:9
+python tests/smoke.py --aspect 16:9 --market
 python tests/presentation.py --aspect 16:9 --resolution 4k --fps native 120 display
 ```
 
 The unit tests can run without a disc. Set `PINK_PURSUIT_DISC` to include the disc-backed checks. On macOS they also test Metal image orientation and the motion pipeline. The macOS build links SDL3 statically.
 
 The smoke and presentation tests require a completed build and the original disc. Both use isolated memory cards. The smoke test checks the scripted opening, screenshots and runtime report under `build/smoke/`. The default 16:9 run also checks the dialogue bars. Capture mode disables threaded interpolation.
+
+Use `--market` to walk past the second sign and the snowy stalls through frame 8,400. With the default 854 × 480 widescreen capture, the test checks the extra columns on both sides for holes where sky shows through the ground. The same route works in 4:3 for comparison.
 
 The presentation test runs the intro in a hidden window with dummy audio. It compares source frames and swap submissions per second after startup. These counts measure work submitted to the graphics driver. Physical refresh and unique animation frames can differ. Logs stay in `build/presentation/`. Add `unlocked` to the list after `--fps` to include the high-load mode.

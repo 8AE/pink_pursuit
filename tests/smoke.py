@@ -15,9 +15,27 @@ from pursuit import BUILD, GAME, resolve_cue
 
 
 FIRST, LAST, STEP = 2400, 4800, 240
+MARKET_LAST, MARKET_STEP = 8400, 60
 
 
-def frame_signature(path: Path, check_dialogue: bool = False) -> int | None:
+def check_snow_edges(rows: bytes, width: int, height: int, path: Path) -> None:
+    # During this walk the bottom quarter is entirely snow, floor or UI.
+    # When polygons disappear, the flat blue sky is visible through the floor.
+    # Check only the new columns outside the original 4:3 view.
+    stride = 1 + 3 * width
+    margin = width // 8
+    for start in (0, width - margin):
+        holes = 0
+        for y in range(3 * height // 4, height):
+            offset = y * stride + 1 + 3 * start
+            line = rows[offset:offset + 3 * margin]
+            holes += sum(line[i:i + 3] == b"\x00\x40\x88" for i in range(0, len(line), 3))
+        if holes > 64:
+            side = "left" if start == 0 else "right"
+            raise ValueError(f"{holes} sky pixels in the {side} floor margin of {path.name}")
+
+
+def frame_signature(path: Path, check_dialogue: bool = False, check_floor: bool = False) -> int | None:
     # The pinned runtime's png_write_rgb emits one IDAT with unfiltered RGB rows.
     png = path.read_bytes()
     if png[:8] != b"\x89PNG\r\n\x1a\n" or png[24:26] != b"\x08\x02" or png[37:41] != b"IDAT":
@@ -28,6 +46,8 @@ def frame_signature(path: Path, check_dialogue: bool = False) -> int | None:
     stride = 1 + 3 * width
     if len(rows) != stride * height or any(rows[::stride]):
         raise ValueError(f"Unexpected scanlines in {path.name}")
+    if check_floor:
+        check_snow_edges(rows, width, height, path)
     if check_dialogue:
         # On the final scripted frame the dialogue bars reach both edges.
         # Check the outer margins only, clear of the portrait and prompt.
@@ -40,8 +60,8 @@ def frame_signature(path: Path, check_dialogue: bool = False) -> int | None:
     return zlib.crc32(rows) if len(set(rows[::97])) >= 16 else None
 
 
-def check_report(report: dict) -> None:
-    if report["reason"] != "atexit" or report["exit_origin"] != "capture-complete" or report["frame"] < LAST:
+def check_report(report: dict, last: int = LAST) -> None:
+    if report["reason"] != "atexit" or report["exit_origin"] != "capture-complete" or report["frame"] < last:
         raise ValueError(f"Capture ended early or unexpectedly at frame {report['frame']}")
     if not report["interp_detail"]["per_address"]["preload"]["game_started"]:
         raise ValueError("The guest executable never started")
@@ -57,7 +77,10 @@ def main() -> None:
     parser.add_argument("--aspect", choices=("4:3", "16:9", "auto"), default="4:3",
                         help="display aspect for this capture; 16:9 uses a 854x480 window")
     parser.add_argument("--capture-size", help="override the capture drawable, as WxH")
+    parser.add_argument("--market", action="store_true",
+                        help="walk to the snowy market and check widescreen scenery through frame 8400")
     args = parser.parse_args()
+    last, step = (MARKET_LAST, MARKET_STEP) if args.market else (LAST, STEP)
     try:
         if not GAME.is_file():
             raise ValueError("Run pursuit.py build first")
@@ -71,17 +94,18 @@ def main() -> None:
             GAME, "--no-launcher", "--disc", cue, "--memcard-dir", run / "cards",
             "--capture-size", capture, "--capture-out", run,
             "--input-script", Path(__file__).resolve().with_name("opening.txt"),
-            "--capture-from", str(FIRST), "--capture-to", str(LAST), "--capture-every", str(STEP),
+            "--capture-from", str(FIRST), "--capture-to", str(last), "--capture-every", str(step),
         ]
         env = os.environ.copy()
         env["PINK_ASPECT"] = args.aspect
         with (run / "runtime.log").open("wb") as log:
             subprocess.run(command, cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT,
                            timeout=args.timeout, check=True)
-        check_report(json.loads((run / "psx_last_run_report.json").read_bytes()))
-        frames = range(FIRST, LAST + 1, STEP)
-        unique = {frame_signature(run / f"frame_{frame:06}.png",
-                                  check_dialogue=frame == LAST and args.aspect == "16:9" and not args.capture_size)
+        check_report(json.loads((run / "psx_last_run_report.json").read_bytes()), last)
+        frames = range(FIRST, last + 1, step)
+        wide = args.aspect != "4:3" and capture == "854x480"
+        unique = {frame_signature(run / f"frame_{frame:06}.png", check_dialogue=wide and frame == LAST,
+                                  check_floor=wide and args.market)
                   for frame in frames}
         unique.discard(None)
         if len(unique) < 3:

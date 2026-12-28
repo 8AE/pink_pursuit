@@ -64,6 +64,20 @@ precise_nclip = true
 
 [widescreen.cull]
 auto_screen_x = true
+# The US renderer loads the horizontal bounds into registers, then rejects
+# primitives if all vertices lie beyond the same edge. The game rewrites
+# these bounds when changing video modes. Apply the live reveal to the X
+# comparisons only, including the interpreter path for modified code.
+# Pairs in order: two quad paths, triangle, quad, quad, eight-point bounds,
+# then the indexed quad and triangle paths.
+bias_sites = [
+  "0x8003CD60", "0x8003CF7C", "0x8003D488", "0x8003D674",
+  "0x8003D97C", "0x8003DD08", "0x8003E368", "0x8003E544",
+]
+bias_lower_sites = [
+  "0x8003CD90", "0x8003CFAC", "0x8003D4B0", "0x8003D6A4",
+  "0x8003D9AC", "0x8003DD58", "0x8003E398", "0x8003E56C",
+]
 
 [controller]
 default_mode = "digital"

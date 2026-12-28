@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 import tomllib
@@ -10,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pursuit
+from tools import disc
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -139,6 +141,41 @@ class AspectTests(unittest.TestCase):
         self.assertTrue(wide["auto_ui_squash"])
         self.assertFalse(wide["nw_hud_corners"])
         self.assertTrue(game["widescreen"]["cull"]["auto_screen_x"])
+
+    def test_horizontal_cull_pairs(self):
+        cull = pursuit.CONFIG["widescreen"]["cull"]
+        right, left = cull["bias_sites"], cull["bias_lower_sites"]
+        self.assertEqual((len(right), len(left)), (8, 8))
+        self.assertEqual(len(set(right + left)), 16)
+        for hi, lo in zip(right, left):
+            # Each vertex has a compare/branch pair, followed by a reject path.
+            self.assertIn(int(lo, 16) - int(hi, 16), (40, 48, 80))
+
+    @unittest.skipUnless(os.environ.get("PINK_PURSUIT_DISC"), "requires PINK_PURSUIT_DISC")
+    def test_cull_sites_match_horizontal_vertex_tests(self):
+        boot = disc.inspect_disc(os.environ["PINK_PURSUIT_DISC"]).boot
+        base = int(pursuit.CONFIG["game"]["load_address"], 16)
+        cull = pursuit.CONFIG["widescreen"]["cull"]
+        for hi, lo in zip(cull["bias_sites"], cull["bias_lower_sites"]):
+            with self.subTest(right=hi, left=lo):
+                top = int(hi, 16)
+                bottom = int(lo, 16)
+                width, zero = [struct.unpack_from("<I", boot, 0x800 + pc - base)[0]
+                               for pc in (top, bottom)]
+                # ADDI from zero, same register on both edges. Vertical limits
+                # and the renderer's depth adjustments must never match.
+                self.assertEqual(width >> 21, 8 << 5)
+                self.assertIn(width & 0xffff, (319, 320))
+                self.assertEqual(zero, width & 0xffff0000)
+                reg = width >> 16 & 31
+                for offset in range(4, bottom - top - 16, 8):
+                    a, b = [struct.unpack_from("<I", boot, 0x800 + pc + offset - base)[0]
+                            for pc in (top, bottom)]
+                    # The two signed comparisons must use the same vertex
+                    # with the operands reversed for the opposite edge.
+                    self.assertEqual((a >> 26, a & 63, a >> 21 & 31), (0, 42, reg))
+                    self.assertEqual((b >> 26, b & 63, b >> 16 & 31), (0, 42, reg))
+                    self.assertEqual(a >> 16 & 31, b >> 21 & 31)
 
     def test_pursuit_aspect_resolution(self):
         folder = tempfile.TemporaryDirectory()
